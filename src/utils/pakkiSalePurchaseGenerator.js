@@ -1,6 +1,7 @@
 const PakkiSalePurchase = require('../models/PakkiSalePurchase.model');
 
-const generatePakkiPurchaseNo = async () => {
+const generatePakkiPurchaseNo = async (chorsaType) => {
+  const prefix = chorsaType === 'kachi' ? 'KDP' : 'PKP';
   try {
     const today = new Date();
     const year = today.getFullYear();
@@ -9,7 +10,7 @@ const generatePakkiPurchaseNo = async () => {
 
     const lastRecord = await PakkiSalePurchase.findOne({
       type: 'buy',
-      invoiceNo: new RegExp(`^PKP-${year}-${month}-${day}`)
+      invoiceNo: new RegExp(`^${prefix}-${year}-${month}-${day}`)
     }).sort({ invoiceNo: -1 });
 
     let sequence = 1;
@@ -18,14 +19,15 @@ const generatePakkiPurchaseNo = async () => {
       sequence = lastSequence + 1;
     }
 
-    return `PKP-${year}-${month}-${day}-${String(sequence).padStart(4, '0')}`;
+    return `${prefix}-${year}-${month}-${day}-${String(sequence).padStart(4, '0')}`;
   } catch (error) {
     console.error('Error generating pakki purchase number:', error);
-    return `PKP-${Date.now()}`;
+    return `${prefix}-${Date.now()}`;
   }
 };
 
-const generatePakkiSaleNo = async () => {
+const generatePakkiSaleNo = async (chorsaType) => {
+  const prefix = chorsaType === 'kachi' ? 'KDS' : 'PKS';
   try {
     const today = new Date();
     const year = today.getFullYear();
@@ -34,7 +36,7 @@ const generatePakkiSaleNo = async () => {
 
     const lastRecord = await PakkiSalePurchase.findOne({
       type: 'sell',
-      invoiceNo: new RegExp(`^PKS-${year}-${month}-${day}`)
+      invoiceNo: new RegExp(`^${prefix}-${year}-${month}-${day}`)
     }).sort({ invoiceNo: -1 });
 
     let sequence = 1;
@@ -43,10 +45,10 @@ const generatePakkiSaleNo = async () => {
       sequence = lastSequence + 1;
     }
 
-    return `PKS-${year}-${month}-${day}-${String(sequence).padStart(4, '0')}`;
+    return `${prefix}-${year}-${month}-${day}-${String(sequence).padStart(4, '0')}`;
   } catch (error) {
     console.error('Error generating pakki sale number:', error);
-    return `PKS-${Date.now()}`;
+    return `${prefix}-${Date.now()}`;
   }
 };
 

@@ -6,10 +6,87 @@ const Payment = require('../models/Payment.model');
 const PhysicalStockVerification = require('../models/PhysicalStockVerification.model');
 const MetalBadla = require('../models/MetalBadla.model');
 const PakkiSalePurchase = require('../models/PakkiSalePurchase.model');
+const GoldInvoice = require('../models/GoldInvoice.model');
+const GoldPalta = require('../models/GoldPalta.model');
+const GoldSauda = require('../models/GoldSauda.model');
 const { roundToHalf } = require('../utils/rounding.util');
+const { roundTo2Decimals } = require('../utils/goldGenerators');
 const { calculateCurrentStock } = require('./pakkiSalePurchase.controller');
 
 const calcFine = (puggas) => puggas.reduce((sum, p) => sum + roundToHalf((Number(p.weight) * Number(p.touch)) / 100), 0);
+
+// Helper to calculate Gold Stock (Fine Stock, Kacha Stock, Total Holding) as of a specific date
+const calculateGoldStockAsOfDate = async (targetDate) => {
+  const endOfDate = new Date(targetDate);
+  endOfDate.setHours(23, 59, 59, 999);
+
+  const [invoices, paltas] = await Promise.all([
+    GoldInvoice.find({ isDeleted: false, invoiceDate: { $lte: endOfDate } }).lean(),
+    GoldPalta.find({ isDeleted: false, date: { $lte: endOfDate } }).lean()
+  ]);
+
+  let finePurchaseWeight = 0;
+  let fineSalesWeight = 0;
+  let paltaReceivedFine = 0;
+
+  let kachaPurchaseGross = 0;
+  let kachaPurchaseFine = 0;
+  let kachaSalesGross = 0;
+  let kachaSalesFine = 0;
+  let paltaSentKachaGross = 0;
+  let paltaSentKachaFine = 0;
+
+  invoices.forEach(inv => {
+    const isPur = inv.invoiceType === 'purchase';
+    const isRet = inv.isReturn === true;
+    const fWeight = Number(inv.fineWeight) || 0;
+
+    if (fWeight > 0) {
+      if (isPur) {
+        finePurchaseWeight += isRet ? -fWeight : fWeight;
+      } else {
+        fineSalesWeight += isRet ? -fWeight : fWeight;
+      }
+    }
+
+    const kGross = Number(inv.totalGrossWeight - (Number(inv.fineWeight) || 0)) || 0;
+    const kFine = Number(inv.totalFineWeight - (Number(inv.fineWeight) || 0)) || 0;
+
+    if (kGross > 0 || kFine > 0) {
+      if (isPur) {
+        kachaPurchaseGross += isRet ? -kGross : kGross;
+        kachaPurchaseFine += isRet ? -kFine : kFine;
+      } else {
+        kachaSalesGross += isRet ? -kGross : kGross;
+        kachaSalesFine += isRet ? -kFine : kFine;
+      }
+    }
+  });
+
+  paltas.forEach(p => {
+    const sentGross = Number(p.grossWeight) || 0;
+    if (sentGross > 0) {
+      paltaSentKachaGross += sentGross;
+      paltaSentKachaFine += Number(p.expectedFine || p.estimatedFine) || 0;
+    }
+    const retFine = Number(p.receivedFine) || 0;
+    if (retFine > 0 && p.status === 'completed') {
+      paltaReceivedFine += retFine;
+    }
+  });
+
+  const currentFineStock = roundTo2Decimals(finePurchaseWeight + paltaReceivedFine - fineSalesWeight);
+  const currentKachaGrossStock = roundTo2Decimals(kachaPurchaseGross - paltaSentKachaGross - kachaSalesGross);
+  const currentKachaFineStock = roundTo2Decimals(kachaPurchaseFine - paltaSentKachaFine - kachaSalesFine);
+  const totalHoldingFine = roundTo2Decimals(currentFineStock + currentKachaFineStock);
+
+  return {
+    fineStock: currentFineStock,
+    kachaGrossStock: currentKachaGrossStock,
+    kachaFineStock: currentKachaFineStock,
+    totalHoldingFine
+  };
+};
 
 // Helper to calculate cash in hand as of a specific date
 const calculateCashInHand = async (userId, targetDate) => {
@@ -127,7 +204,12 @@ const getDashboard = async (req, res) => {
       cashInHandToday,
       cashInHandYesterday,
       kachiStockToday,
-      kachiStockYesterday
+      kachiStockYesterday,
+      // Gold Data
+      todayGoldInvoices,
+      todayGoldSaudas,
+      goldStockToday,
+      goldStockYesterday
     ] = await Promise.all([
       // Kachi Purchases
       Invoice.find({ isDeleted: false, isReturn: false, invoiceDate: { $gte: todayStart, $lte: todayEnd } }).select('_id').lean(),
@@ -145,7 +227,12 @@ const getDashboard = async (req, res) => {
       calculateCashInHand(req.user._id, targetDate),
       calculateCashInHand(req.user._id, yesterdayDate),
       calculateKachiStock(targetDate),
-      calculateKachiStock(yesterdayDate)
+      calculateKachiStock(yesterdayDate),
+      // Gold
+      GoldInvoice.find({ isDeleted: false, invoiceDate: { $gte: todayStart, $lte: todayEnd } }).lean(),
+      GoldSauda.find({ isDeleted: false, saudaDate: { $gte: todayStart, $lte: todayEnd } }).lean(),
+      calculateGoldStockAsOfDate(targetDate),
+      calculateGoldStockAsOfDate(yesterdayDate)
     ]);
 
     // Calculate Today's Kachi Purchases Weight & Fine
@@ -179,6 +266,50 @@ const getDashboard = async (req, res) => {
     const chorsaSellWeight = todayPakki.filter(r => r.chorsaType === 'chorsa-999' && r.type === 'sell').reduce((sum, r) => sum + (Number(r.weight) || 0), 0);
     const bankBuyWeight = todayPakki.filter(r => r.chorsaType === 'bank-9999' && r.type === 'buy').reduce((sum, r) => sum + (Number(r.weight) || 0), 0);
     const bankSellWeight = todayPakki.filter(r => r.chorsaType === 'bank-9999' && r.type === 'sell').reduce((sum, r) => sum + (Number(r.weight) || 0), 0);
+
+    // Calculate Today's Gold Deliveries
+    let goldBuyFine = 0;
+    let goldBuyGross = 0;
+    let goldSellFine = 0;
+    let goldSellGross = 0;
+
+    todayGoldInvoices.forEach(inv => {
+      const isPur = inv.invoiceType === 'purchase';
+      const isRet = inv.isReturn === true;
+      const tGross = Number(inv.totalGrossWeight) || 0;
+      const tFine = Number(inv.totalFineWeight) || 0;
+
+      if (isPur) {
+        if (!isRet) {
+          goldBuyFine += tFine;
+          goldBuyGross += tGross;
+        } else {
+          goldBuyFine -= tFine;
+          goldBuyGross -= tGross;
+        }
+      } else {
+        if (!isRet) {
+          goldSellFine += tFine;
+          goldSellGross += tGross;
+        } else {
+          goldSellFine -= tFine;
+          goldSellGross -= tGross;
+        }
+      }
+    });
+
+    // Calculate Today's Gold Saudas
+    let goldSaudaBuyWeight = 0;
+    let goldSaudaSellWeight = 0;
+
+    todayGoldSaudas.forEach(s => {
+      const qty = Number(s.originalQuantity || s.quantity) || 0;
+      if (s.saudaType === 'purchase') {
+        goldSaudaBuyWeight += qty;
+      } else if (s.saudaType === 'sales') {
+        goldSaudaSellWeight += qty;
+      }
+    });
 
     res.status(200).json({
       success: true,
@@ -217,6 +348,30 @@ const getDashboard = async (req, res) => {
           todayFine: kachiStockToday.totalFine,
           yesterdayPuggas: kachiStockYesterday.totalPuggas,
           yesterdayFine: kachiStockYesterday.totalFine
+        },
+        gold: {
+          todayDelivery: {
+            buyFine: roundTo2Decimals(goldBuyFine),
+            buyGross: roundTo2Decimals(goldBuyGross),
+            sellFine: roundTo2Decimals(goldSellFine),
+            sellGross: roundTo2Decimals(goldSellGross)
+          },
+          todaySauda: {
+            buyWeight: roundTo2Decimals(goldSaudaBuyWeight),
+            sellWeight: roundTo2Decimals(goldSaudaSellWeight)
+          },
+          stockToday: {
+            fineStock: goldStockToday.fineStock,
+            kachaGrossStock: goldStockToday.kachaGrossStock,
+            kachaFineStock: goldStockToday.kachaFineStock,
+            totalHoldingFine: goldStockToday.totalHoldingFine
+          },
+          stockYesterday: {
+            fineStock: goldStockYesterday.fineStock,
+            kachaGrossStock: goldStockYesterday.kachaGrossStock,
+            kachaFineStock: goldStockYesterday.kachaFineStock,
+            totalHoldingFine: goldStockYesterday.totalHoldingFine
+          }
         }
       }
     });

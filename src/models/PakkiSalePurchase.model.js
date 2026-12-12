@@ -23,9 +23,22 @@ const pakkiSalePurchaseSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  grossWeight: {
+    type: Number,
+    default: 0
+  },
+  touch: {
+    type: Number,
+    default: 0
+  },
   pcs: {
     type: Number,
     default: 0
+  },
+  remark: {
+    type: String,
+    trim: true,
+    default: ''
   },
   type: {
     type: String,
@@ -34,12 +47,16 @@ const pakkiSalePurchaseSchema = new mongoose.Schema({
   },
   chorsaType: {
     type: String,
-    enum: ['chorsa-999', 'bank-9999'],
+    enum: ['chorsa-999', 'bank-9999', 'kachi'],
     default: 'chorsa-999'
   },
   isActive: {
     type: Boolean,
     default: true
+  },
+  skipSaudaCut: {
+    type: Boolean,
+    default: false
   },
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,

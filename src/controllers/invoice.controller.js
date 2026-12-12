@@ -3,9 +3,11 @@ const Pugga = require('../models/Pugga.model');
 const Sauda = require('../models/Sauda.model');
 const InvoiceSauda = require('../models/InvoiceSauda.model');
 const SalesInvoice = require('../models/SalesInvoice.model');
+const Party = require('../models/Party.model');
 const { generateInvoiceNo } = require('../utils/invoiceGenerator');
 const { generateSaudaNo } = require('../utils/saudaGenerator');
 const { roundToHalf } = require('../utils/rounding.util');
+const { sendInvoiceCreatedMessage, sendSaudaCreatedMessage } = require('../utils/whatsapp.service');
 
 const createInvoice = async (req, res) => {
   try {
@@ -18,7 +20,7 @@ const createInvoice = async (req, res) => {
       });
     }
 
-    const hasBhavcut = !isReturn && bhavcut && bhavcut.weight > 0 && bhavcut.rate;
+    const hasBhavcut = !isReturn && bhavcut && Number(bhavcut.weight) > 0 && bhavcut.rate !== undefined && bhavcut.rate !== null && bhavcut.rate !== '' && !isNaN(Number(bhavcut.rate));
 
     // Parallel: generate invoice no + sauda no (if bhavcut)
     const [invoiceNo, saudaNo] = await Promise.all([
@@ -38,10 +40,13 @@ const createInvoice = async (req, res) => {
     let saudaUpdates = [];
     let invoiceSaudaRecords = [];
     let totalFine = 0;
+    let createdPuggas = [];
+    let bhavcutSauda = null;
+    let saudas = [];
 
     if (isReturn === true && puggaIds && puggaIds.length > 0) {
       // Parallel: fetch returned puggas + saudas for reversal
-      const [returnedPuggas, saudas] = await Promise.all([
+      const [returnedPuggas, fetchedReturnSaudas] = await Promise.all([
         Pugga.find({ _id: { $in: puggaIds } }).select('weight touch invoiceId').lean(),
         Sauda.find({
           partyId,
@@ -51,6 +56,7 @@ const createInvoice = async (req, res) => {
           isDeleted: false
         }).sort({ createdAt: -1 }).lean()
       ]);
+      saudas = fetchedReturnSaudas;
 
       totalFine = returnedPuggas.reduce((sum, p) => sum + roundToHalf((Number(p.weight) * Number(p.touch)) / 100), 0);
 
@@ -85,10 +91,9 @@ const createInvoice = async (req, res) => {
       }
     }
 
-    let createdPuggas = [];
     if (isReturn !== true) {
       // Parallel: create bhavcut sauda + insert puggas
-      const [bhavcutSauda, insertedPuggas] = await Promise.all([
+      const [createdBhavcutSauda, insertedPuggas] = await Promise.all([
         hasBhavcut ? Sauda.create({
           saudaNo,
           partyId,
@@ -98,7 +103,7 @@ const createInvoice = async (req, res) => {
           rate: bhavcut.rate,
           saudaType: 'purchase',
           saudaCategory: 'kachi',
-          isBhavCut: false,
+          isBhavCut: true,
           status: 'delivered',
           createdBy: req.user._id
         }) : Promise.resolve(null),
@@ -114,23 +119,60 @@ const createInvoice = async (req, res) => {
             })))
           : Promise.resolve([])
       ]);
+      bhavcutSauda = createdBhavcutSauda;
+
+      if (bhavcutSauda) {
+        await Invoice.findByIdAndUpdate(invoice._id, { bhavcutSaudaId: bhavcutSauda._id });
+        invoice.bhavcutSaudaId = bhavcutSauda._id;
+      }
 
       createdPuggas = insertedPuggas;
       totalFine = createdPuggas.reduce((sum, p) => sum + roundToHalf((Number(p.weight) * Number(p.touch)) / 100), 0);
 
-      const saudas = await Sauda.find({
+      saudas = await Sauda.find({
         partyId,
         saudaType: 'purchase',
         saudaCategory: 'kachi',
         status: { $in: ['pending', 'partial', 'cross'] },
         isDeleted: false
-      }).sort({ saudaDate: 1 }).lean();
+      }).sort({ saudaDate: 1, createdAt: 1 }).lean();
 
-      if (bhavcutSauda) {
-        saudas.unshift(bhavcutSauda.toObject());
+      // Only normal saudas take the non-excess fine
+      const excessFine = bhavcutSauda ? Number(bhavcut.weight) : 0;
+      let remainingFine = roundToHalf(Math.max(0, totalFine - excessFine));
+
+      if (req.body.isFullCloseSauda) {
+        const targetSaudaId = req.body.closeSaudaId || (saudas.length > 0 ? saudas[0]._id : null);
+        let targetSauda = null;
+        if (targetSaudaId) {
+          targetSauda = await Sauda.findById(targetSaudaId);
+        }
+        if (targetSauda) {
+          const prevDelivered = Number(targetSauda.delivered) || 0;
+          const newTotalDelivered = prevDelivered + totalFine;
+
+          if (!targetSauda.originalQuantity) {
+            targetSauda.originalQuantity = targetSauda.quantity;
+          }
+          targetSauda.quantity = newTotalDelivered;
+          targetSauda.delivered = newTotalDelivered;
+          targetSauda.status = 'delivered';
+          targetSauda.isFullDeliveredAdjusted = true;
+          targetSauda.adjustmentNote = req.body.closeSaudaRemark || `Full delivered on ${totalFine}g (Original: ${targetSauda.originalQuantity}g)`;
+          targetSauda.updatedBy = req.user._id;
+          await targetSauda.save();
+
+          invoiceSaudaRecords.push({
+            invoiceId: invoice._id,
+            saudaId: targetSauda._id,
+            weight: totalFine,
+            fine: totalFine,
+            createdBy: req.user._id
+          });
+          remainingFine = 0;
+        }
       }
 
-      let remainingFine = totalFine;
       for (const sauda of saudas) {
         if (remainingFine <= 0) break;
 
@@ -186,7 +228,44 @@ const createInvoice = async (req, res) => {
 
     const invoiceObj = invoice.toObject();
     invoiceObj.items = createdPuggas;
-    invoiceObj.saudaDistribution = invoiceSaudaRecords;
+    if (bhavcutSauda) {
+      invoiceObj.bhavcutSaudaId = bhavcutSauda.toObject ? bhavcutSauda.toObject() : bhavcutSauda;
+    }
+    if (bhavcut) {
+      invoiceObj.bhavcut = bhavcut;
+    }
+    invoiceObj.saudaDistribution = invoiceSaudaRecords.map(r => {
+      if (bhavcutSauda && String(r.saudaId) === String(bhavcutSauda._id)) {
+        return {
+          ...r,
+          saudaId: bhavcutSauda.toObject ? bhavcutSauda.toObject() : bhavcutSauda,
+          isBhavCut: true
+        };
+      }
+      const matched = (saudas || []).find(s => String(s._id) === String(r.saudaId));
+      return {
+        ...r,
+        saudaId: matched || r.saudaId
+      };
+    });
+
+    // Trigger WhatsApp notification asynchronously
+    Party.findById(partyId)
+      .then(party => {
+        if (party && party.contactNo) {
+          sendInvoiceCreatedMessage(party, invoiceObj, createdPuggas, isReturn ? 'purchase-return' : 'purchase').catch(err => {
+            console.error('Failed to send WhatsApp message for purchase invoice:', err);
+          });
+          if (bhavcutSauda) {
+            sendSaudaCreatedMessage(party, bhavcutSauda).catch(err => {
+              console.error('Failed to send WhatsApp message for Bhav Cut sauda:', err);
+            });
+          }
+        }
+      })
+      .catch(err => {
+        console.error('Failed to fetch party for WhatsApp message (purchase):', err);
+      });
 
     res.status(201).json({
       success: true,
@@ -224,6 +303,7 @@ const getAllInvoices = async (req, res) => {
     
     const invoices = await Invoice.find(filter)
       .populate('partyId', 'partyName contactNo address email gstin')
+      .populate('bhavcutSaudaId', 'saudaNo quantity delivered rate isBhavCut')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limitNum);
@@ -325,7 +405,9 @@ const getAllInvoices = async (req, res) => {
 const getInvoiceById = async (req, res) => {
   try {
     const { page = 1, limit = 10 } = req.query;
-    const invoice = await Invoice.findOne({ _id: req.params.id,   }).populate('partyId', 'partyName contactNo address email gstin');
+    const invoice = await Invoice.findOne({ _id: req.params.id })
+      .populate('partyId', 'partyName contactNo address email gstin')
+      .populate('bhavcutSaudaId', 'saudaNo quantity delivered rate isBhavCut');
     
     if (!invoice) {
       return res.status(404).json({ 
@@ -381,53 +463,51 @@ const updateInvoice = async (req, res) => {
   try {
     const { invoiceNo, partyId, invoiceDate, totalAmount, isActive, paggaItems, bhavcut } = req.body;
 
-    const invoice = await Invoice.findByIdAndUpdate(
-      req.params.id,
-      { invoiceNo, partyId, invoiceDate, totalAmount, isActive, updatedBy: req.user._id },
-      { new: true, runValidators: true }
-    );
-
-    // Create sauda from bhavcut data if provided
-    let bhavcutSauda = null;
-    if (bhavcut && bhavcut.weight > 0 && bhavcut.rate) {
-      const saudaNo = await generateSaudaNo();
-      bhavcutSauda = await Sauda.create({
-        saudaNo,
-        partyId: invoice.partyId,
-        saudaDate: invoiceDate,
-        quantity: bhavcut.weight,
-        delivered: bhavcut.weight,
-        rate: bhavcut.rate,
-        saudaType: 'purchase',
-        saudaCategory: 'kachi',
-        isBhavCut: false,
-        status: 'delivered',
-        createdBy: req.user._id
-      });
-    }
-
-    if (!invoice) {
+    const existingInvoice = await Invoice.findById(req.params.id);
+    if (!existingInvoice) {
       return res.status(404).json({ 
         success: false, 
         message: 'Invoice not found' 
       });
     }
 
-    // Revert old sauda distributions
-    const oldInvoiceSaudas = await InvoiceSauda.find({ invoiceId: invoice._id, isDeleted: false });
+    const currentPartyId = partyId || existingInvoice.partyId;
+    const currentInvoiceDate = invoiceDate || existingInvoice.invoiceDate;
+
+    // 1. Identify existing Bhav Cut Sauda (if any)
+    let existingBhavcutSauda = null;
+    if (existingInvoice.bhavcutSaudaId) {
+      existingBhavcutSauda = await Sauda.findById(existingInvoice.bhavcutSaudaId);
+    }
+    const oldInvoiceSaudas = await InvoiceSauda.find({ invoiceId: existingInvoice._id, isDeleted: false });
+    if (!existingBhavcutSauda) {
+      for (const is of oldInvoiceSaudas) {
+        const s = await Sauda.findById(is.saudaId);
+        if (s && s.isBhavCut) {
+          existingBhavcutSauda = s;
+          break;
+        }
+      }
+    }
+
+    // 2. Revert old normal sauda distributions (exclude bhavcut sauda)
     for (const is of oldInvoiceSaudas) {
+      if (existingBhavcutSauda && String(is.saudaId) === String(existingBhavcutSauda._id)) {
+        continue;
+      }
       const sauda = await Sauda.findById(is.saudaId);
       if (sauda) {
-        const newDelivered = Math.max(0, sauda.delivered - is.weight);
-        const newStatus = newDelivered <= 0 ? (sauda.crossQuantity > 0 ? 'cross' : 'pending') : ((newDelivered + (sauda.crossQuantity || 0)) >= sauda.quantity ? 'delivered' : (sauda.crossQuantity > 0 ? 'cross' : 'partial'));
+        const newDelivered = Math.max(0, Number(sauda.delivered) - is.weight);
+        const newStatus = newDelivered <= 0 
+          ? (sauda.crossQuantity > 0 ? 'cross' : 'pending') 
+          : ((newDelivered + (sauda.crossQuantity || 0)) >= Number(sauda.quantity) ? 'delivered' : (sauda.crossQuantity > 0 ? 'cross' : 'partial'));
         await Sauda.findByIdAndUpdate(is.saudaId, { delivered: newDelivered, status: newStatus });
       }
     }
-    await InvoiceSauda.deleteMany({ invoiceId: invoice._id });
+    await InvoiceSauda.deleteMany({ invoiceId: existingInvoice._id });
 
-    // Get existing puggas for this invoice (skip for return invoices - their puggas are linked via returnInvoiceId)
-    if (invoice.isReturn) {
-      // For return invoices, only update returnInvoiceId puggas if provided
+    // 3. Update or recreate pugga items
+    if (existingInvoice.isReturn) {
       if (paggaItems && Array.isArray(paggaItems)) {
         for (const item of paggaItems) {
           if (item._id) {
@@ -446,83 +526,174 @@ const updateInvoice = async (req, res) => {
         }
       }
     } else {
-    const existingPuggas = await Pugga.find({ invoiceId: invoice._id,     });
-    const existingPuggaIds = existingPuggas.map(p => p._id.toString());
-    
-    // Add new or update existing pugga items if provided
-    if (paggaItems && Array.isArray(paggaItems)) {
-      const providedPuggaIds = [];
+      const existingPuggas = await Pugga.find({ invoiceId: existingInvoice._id });
+      const existingPuggaIds = existingPuggas.map(p => p._id.toString());
       
-      for (const item of paggaItems) {
-        if (item._id) {
-          // Update existing pugga
-          providedPuggaIds.push(item._id.toString());
-          await Pugga.findByIdAndUpdate(
-            item._id,
-            {
+      if (paggaItems && Array.isArray(paggaItems)) {
+        const providedPuggaIds = [];
+        for (const item of paggaItems) {
+          if (item._id) {
+            providedPuggaIds.push(item._id.toString());
+            await Pugga.findByIdAndUpdate(
+              item._id,
+              {
+                paggaNo: item.paggaNo,
+                weight: item.weight,
+                touch: item.touch,
+                remark: item.remark,
+                updatedBy: req.user._id
+              },
+              { new: true, runValidators: true }
+            );
+          } else {
+            await Pugga.create({
               paggaNo: item.paggaNo,
               weight: item.weight,
               touch: item.touch,
               remark: item.remark,
-              updatedBy: req.user._id
-            },
-            { new: true, runValidators: true }
-          );
-        } else {
-          // Insert new pugga
-          await Pugga.create({
-            paggaNo: item.paggaNo,
-            weight: item.weight,
-            touch: item.touch,
-            remark: item.remark,
-            invoiceId: invoice._id,
-            createdBy: req.user._id
-          });
+              invoiceId: existingInvoice._id,
+              createdBy: req.user._id
+            });
+          }
         }
+        const puggasToDelete = existingPuggaIds.filter(id => !providedPuggaIds.includes(id));
+        if (puggasToDelete.length > 0) {
+          await Pugga.deleteMany({ _id: { $in: puggasToDelete } });
+        }
+      } else {
+        await Pugga.deleteMany({ invoiceId: existingInvoice._id });
       }
-      
-      // Delete puggas that are not in the updated list
-      const puggasToDelete = existingPuggaIds.filter(id => !providedPuggaIds.includes(id));
-      if (puggasToDelete.length > 0) {
-        await Pugga.deleteMany({ _id: { $in: puggasToDelete } });
-      }
-    } else {
-      // If paggaItems is empty or not provided, delete all puggas for this invoice
-      await Pugga.deleteMany({ invoiceId: invoice._id });
     }
 
-    // Recalculate and redistribute sauda
-    const updatedPuggas = await Pugga.find({ invoiceId: invoice._id });
-    const totalFine = updatedPuggas.reduce((sum, p) => sum + roundToHalf((Number(p.weight) * Number(p.touch)) / 100), 0);
+    // 4. Calculate new total fine
+    let totalFine = 0;
+    if (existingInvoice.isReturn) {
+      const returnPuggas = await Pugga.find({ returnInvoiceId: existingInvoice._id }).lean();
+      totalFine = returnPuggas.reduce((sum, p) => sum + roundToHalf((Number(p.weight) * Number(p.touch)) / 100), 0);
+    } else {
+      const updatedPuggas = await Pugga.find({ invoiceId: existingInvoice._id }).lean();
+      totalFine = updatedPuggas.reduce((sum, p) => sum + roundToHalf((Number(p.weight) * Number(p.touch)) / 100), 0);
+    }
 
-    if (totalFine > 0) {
-      const saudas = await Sauda.find({
-        partyId: invoice.partyId,
+    // 5. Sauda distribution & Bhav Cut update/create/cancel
+    let bhavcutSauda = existingBhavcutSauda;
+    const saudaUpdates = [];
+    const invoiceSaudaRecords = [];
+
+    if (!existingInvoice.isReturn && totalFine > 0) {
+      const excludeId = existingBhavcutSauda ? existingBhavcutSauda._id : null;
+      const saudaFilter = {
+        partyId: currentPartyId,
         saudaType: 'purchase',
         saudaCategory: 'kachi',
         status: { $in: ['pending', 'partial', 'cross'] },
         isDeleted: false
-      }).sort({ saudaDate: 1 });
+      };
+      if (excludeId) saudaFilter._id = { $ne: excludeId };
 
-      // Add bhavcut sauda to the beginning if it was created
-      if (bhavcutSauda) {
-        saudas.unshift(bhavcutSauda);
+      const availableSaudas = await Sauda.find(saudaFilter).sort({ saudaDate: 1, createdAt: 1 });
+
+      const totalAvailablePending = availableSaudas.reduce((sum, s) => {
+        const rem = Number(s.quantity) - Number(s.delivered) - (Number(s.crossQuantity) || 0);
+        return sum + Math.max(0, rem);
+      }, 0);
+
+      const excessFine = totalFine > totalAvailablePending ? roundToHalf(totalFine - totalAvailablePending) : 0;
+
+      // Handle Bhav Cut Sauda: update existing, or create new, or cancel if excess is 0
+      if (excessFine > 0) {
+        const rate = (bhavcut && bhavcut.rate !== undefined && bhavcut.rate !== null && !isNaN(Number(bhavcut.rate)))
+          ? Number(bhavcut.rate)
+          : ((existingBhavcutSauda && existingBhavcutSauda.rate !== undefined) ? Number(existingBhavcutSauda.rate) : 0);
+        if (existingBhavcutSauda) {
+          bhavcutSauda = await Sauda.findByIdAndUpdate(
+            existingBhavcutSauda._id,
+            {
+              partyId: currentPartyId,
+              saudaDate: currentInvoiceDate,
+              quantity: excessFine,
+              delivered: excessFine,
+              rate: rate,
+              saudaType: 'purchase',
+              saudaCategory: 'kachi',
+              isBhavCut: true,
+              status: 'delivered',
+              isDeleted: false,
+              updatedBy: req.user._id
+            },
+            { new: true }
+          );
+        } else {
+          const saudaNo = await generateSaudaNo();
+          bhavcutSauda = await Sauda.create({
+            saudaNo,
+            partyId: currentPartyId,
+            saudaDate: currentInvoiceDate,
+            quantity: excessFine,
+            delivered: excessFine,
+            rate: rate,
+            saudaType: 'purchase',
+            saudaCategory: 'kachi',
+            isBhavCut: true,
+            status: 'delivered',
+            createdBy: req.user._id
+          });
+        }
+      } else {
+        if (existingBhavcutSauda) {
+          await Sauda.findByIdAndUpdate(existingBhavcutSauda._id, {
+            isDeleted: true,
+            deletedBy: req.user._id,
+            status: 'cancelled'
+          });
+          bhavcutSauda = null;
+        }
       }
 
-      let remainingFine = totalFine;
-      const saudaUpdates = [];
-      const invoiceSaudaRecords = [];
+      // Distribute fine across available normal saudas
+      let remainingFine = roundToHalf(totalFine - excessFine);
 
-      for (const sauda of saudas) {
+      if (req.body.isFullCloseSauda) {
+        const targetSaudaId = req.body.closeSaudaId || (availableSaudas.length > 0 ? availableSaudas[0]._id : null);
+        let targetSauda = null;
+        if (targetSaudaId) {
+          targetSauda = await Sauda.findById(targetSaudaId);
+        }
+        if (targetSauda) {
+          const prevDelivered = Number(targetSauda.delivered) || 0;
+          const newTotalDelivered = prevDelivered + totalFine;
+
+          if (!targetSauda.originalQuantity) {
+            targetSauda.originalQuantity = targetSauda.quantity;
+          }
+          targetSauda.quantity = newTotalDelivered;
+          targetSauda.delivered = newTotalDelivered;
+          targetSauda.status = 'delivered';
+          targetSauda.isFullDeliveredAdjusted = true;
+          targetSauda.adjustmentNote = req.body.closeSaudaRemark || `Full delivered on ${totalFine}g (Original: ${targetSauda.originalQuantity}g)`;
+          targetSauda.updatedBy = req.user._id;
+          await targetSauda.save();
+
+          invoiceSaudaRecords.push({
+            invoiceId: existingInvoice._id,
+            saudaId: targetSauda._id,
+            weight: totalFine,
+            fine: totalFine,
+            createdBy: req.user._id
+          });
+          remainingFine = 0;
+        }
+      }
+
+      for (const sauda of availableSaudas) {
         if (remainingFine <= 0) break;
 
-        const saudaRemainingQty = sauda.quantity - sauda.delivered - (sauda.crossQuantity || 0);
+        const saudaRemainingQty = Number(sauda.quantity) - Number(sauda.delivered) - (Number(sauda.crossQuantity) || 0);
         if (saudaRemainingQty <= 0) continue;
 
         const fineToUse = roundToHalf(Math.min(remainingFine, saudaRemainingQty));
-        const weightToUse = fineToUse;
-        const newDelivered = sauda.delivered + weightToUse;
-        const newStatus = (newDelivered + (sauda.crossQuantity || 0)) >= sauda.quantity ? 'delivered' : (sauda.crossQuantity > 0 ? 'cross' : 'partial');
+        const newDelivered = Number(sauda.delivered) + fineToUse;
+        const newStatus = (newDelivered + (sauda.crossQuantity || 0)) >= Number(sauda.quantity) ? 'delivered' : (sauda.crossQuantity > 0 ? 'cross' : 'partial');
 
         saudaUpdates.push({
           updateOne: {
@@ -532,9 +703,9 @@ const updateInvoice = async (req, res) => {
         });
 
         invoiceSaudaRecords.push({
-          invoiceId: invoice._id,
+          invoiceId: existingInvoice._id,
           saudaId: sauda._id,
-          weight: weightToUse,
+          weight: fineToUse,
           fine: fineToUse,
           createdBy: req.user._id
         });
@@ -542,13 +713,13 @@ const updateInvoice = async (req, res) => {
         remainingFine -= fineToUse;
       }
 
-      // Link bhavcut sauda to invoice if it was created
-      if (bhavcutSauda) {
+      // Link Bhav Cut Sauda to InvoiceSauda if excessFine > 0
+      if (bhavcutSauda && excessFine > 0) {
         invoiceSaudaRecords.push({
-          invoiceId: invoice._id,
+          invoiceId: existingInvoice._id,
           saudaId: bhavcutSauda._id,
-          weight: bhavcut.weight,
-          fine: bhavcut.weight,
+          weight: excessFine,
+          fine: excessFine,
           createdBy: req.user._id
         });
       }
@@ -561,12 +732,24 @@ const updateInvoice = async (req, res) => {
       }
     }
 
-    }
+    const updatedInvoice = await Invoice.findByIdAndUpdate(
+      req.params.id,
+      {
+        invoiceNo,
+        partyId: currentPartyId,
+        invoiceDate: currentInvoiceDate,
+        totalAmount,
+        isActive,
+        bhavcutSaudaId: bhavcutSauda ? bhavcutSauda._id : null,
+        updatedBy: req.user._id
+      },
+      { new: true, runValidators: true }
+    );
 
     res.status(200).json({
       success: true,
       message: 'Invoice updated successfully',
-      data: { invoice }
+      data: { invoice: updatedInvoice }
     });
   } catch (error) {
     res.status(500).json({ 
@@ -592,14 +775,30 @@ const deleteInvoice = async (req, res) => {
       });
     }
 
+    // Cancel / delete bhavcut sauda if linked
+    if (invoice.bhavcutSaudaId) {
+      await Sauda.findByIdAndUpdate(invoice.bhavcutSaudaId, {
+        isDeleted: true,
+        deletedBy: req.user._id,
+        status: 'cancelled'
+      });
+    }
+
     // Revert sauda cuts
     const oldInvoiceSaudas = await InvoiceSauda.find({ invoiceId: invoice._id });
     for (const is of oldInvoiceSaudas) {
+      if (invoice.bhavcutSaudaId && String(is.saudaId) === String(invoice.bhavcutSaudaId)) {
+        continue;
+      }
       const sauda = await Sauda.findById(is.saudaId);
       if (sauda) {
-        const newDelivered = Math.max(0, Number(sauda.delivered) - is.weight);
-        const newStatus = newDelivered <= 0 ? (sauda.crossQuantity > 0 ? 'cross' : 'pending') : ((newDelivered + (sauda.crossQuantity || 0)) >= Number(sauda.quantity) ? 'delivered' : (sauda.crossQuantity > 0 ? 'cross' : 'partial'));
-        await Sauda.findByIdAndUpdate(is.saudaId, { delivered: newDelivered, status: newStatus });
+        if (sauda.isBhavCut) {
+          await Sauda.findByIdAndUpdate(is.saudaId, { isDeleted: true, deletedBy: req.user._id, status: 'cancelled' });
+        } else {
+          const newDelivered = Math.max(0, Number(sauda.delivered) - is.weight);
+          const newStatus = newDelivered <= 0 ? (sauda.crossQuantity > 0 ? 'cross' : 'pending') : ((newDelivered + (sauda.crossQuantity || 0)) >= Number(sauda.quantity) ? 'delivered' : (sauda.crossQuantity > 0 ? 'cross' : 'partial'));
+          await Sauda.findByIdAndUpdate(is.saudaId, { delivered: newDelivered, status: newStatus });
+        }
       }
     }
     await InvoiceSauda.deleteMany({ invoiceId: invoice._id });

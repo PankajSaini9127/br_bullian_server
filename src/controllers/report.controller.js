@@ -4,6 +4,12 @@ const Pugga = require('../models/Pugga.model');
 const MetalBadla = require('../models/MetalBadla.model');
 const PakkiSalePurchase = require('../models/PakkiSalePurchase.model');
 const Party = require('../models/Party.model');
+const Sauda = require('../models/Sauda.model');
+const GoldSauda = require('../models/GoldSauda.model');
+const Payment = require('../models/Payment.model');
+const InvoiceSauda = require('../models/InvoiceSauda.model');
+const Note = require('../models/Note.model');
+const SaudaCrosscut = require('../models/SaudaCrosscut.model');
 const { roundToHalf } = require('../utils/rounding.util');
 
 // Generate Report Summary Grouped by Party for a Selected Date
@@ -110,8 +116,12 @@ const getReportSummary = async (req, res) => {
       const pId = inv.partyId.toString();
       const key = initializeRow(pId);
       const items = purchasePuggaMap[inv._id.toString()] || [];
-      const weight = items.reduce((sum, item) => sum + (Number(item.weight) || 0), 0);
-      const fine = items.reduce((sum, item) => sum + ((Number(item.weight) || 0) * (Number(item.touch) || 0) / 100), 0);
+      let weight = items.reduce((sum, item) => sum + (Number(item.weight) || 0), 0);
+      let fine = items.reduce((sum, item) => sum + ((Number(item.weight) || 0) * (Number(item.touch) || 0) / 100), 0);
+      if (items.length === 0 && (inv.fine || inv.weight)) {
+        weight = Number(inv.weight) || Number(inv.fine) || 0;
+        fine = Number(inv.fine) || 0;
+      }
       reportData[key].kachiBuyWeight += weight;
       reportData[key].kachiBuyFine += fine;
     });
@@ -121,8 +131,12 @@ const getReportSummary = async (req, res) => {
       const pId = inv.partyId.toString();
       const key = initializeRow(pId);
       const items = (inv.paggaIds || []).map(id => salesPuggaMap[id.toString()]).filter(Boolean);
-      const weight = items.reduce((sum, item) => sum + (Number(item.weight) || 0), 0);
-      const fine = items.reduce((sum, item) => sum + ((Number(item.weight) || 0) * (Number(item.touch) || 0) / 100), 0);
+      let weight = items.reduce((sum, item) => sum + (Number(item.weight) || 0), 0);
+      let fine = items.reduce((sum, item) => sum + ((Number(item.weight) || 0) * (Number(item.touch) || 0) / 100), 0);
+      if (items.length === 0 && (inv.fine || inv.weight)) {
+        weight = Number(inv.weight) || Number(inv.fine) || 0;
+        fine = Number(inv.fine) || 0;
+      }
       reportData[key].kachiSellWeight += weight;
       reportData[key].kachiSellFine += fine;
     });
@@ -269,7 +283,523 @@ const getDailyStockReport = async (req, res) => {
   }
 };
 
+// Party-wise consolidated report: Exactly matching Party Ledger calculations
+const getPartyWiseReport = async (req, res) => {
+  try {
+    // 1. Fetch all active parties
+    const parties = await Party.find({ isDeleted: false, isActive: true })
+      .select('_id partyName contactNo openingBalance openingBalanceType')
+      .sort({ partyName: 1 })
+      .lean();
+
+    const partyIds = parties.map(p => p._id);
+
+    // 2. Fetch all related collections in parallel
+    const [
+      incomingInvoices,
+      salesInvoices,
+      pakkiRecords,
+      saudaCuts,
+      payments,
+      notes,
+      crossCuts,
+      allPuggas,
+      pendingSaudas,
+      pendingGoldSaudas
+    ] = await Promise.all([
+      Invoice.find({ partyId: { $in: partyIds }, isDeleted: false, isMetalPalta: { $ne: true } })
+        .select('_id partyId isReturn amount invoiceDate')
+        .lean(),
+      SalesInvoice.find({ partyId: { $in: partyIds }, isDeleted: false })
+        .populate('paggaIds', 'weight touch')
+        .select('_id partyId isReturn amount invoiceDate paggaIds')
+        .lean(),
+      PakkiSalePurchase.find({ partyId: { $in: partyIds }, isDeleted: false })
+        .select('_id partyId type amount weight chorsaType date')
+        .lean(),
+      InvoiceSauda.find({ isDeleted: false })
+        .populate('saudaId', 'rate isBhavCut')
+        .lean(),
+      Payment.find({
+        partyId: { $in: partyIds },
+        isDeleted: false,
+        $or: [{ noteId: null }, { noteId: { $exists: false } }]
+      })
+        .select('partyId paymentType amount')
+        .lean(),
+      Note.find({ partyId: { $in: partyIds }, isDeleted: false })
+        .select('partyId noteType amount fine')
+        .lean(),
+      SaudaCrosscut.find({ isDeleted: false })
+        .populate('sourceSaudaId', 'partyId')
+        .populate('targetSaudaId', 'partyId')
+        .lean(),
+      Pugga.find({ isDeleted: false })
+        .select('_id invoiceId weight touch')
+        .lean(),
+      Sauda.find({
+        partyId: { $in: partyIds },
+        status: { $in: ['pending', 'partial', 'cross'] },
+        isDeleted: false
+      })
+        .select('partyId quantity delivered crossQuantity rate saudaType saudaCategory saudaNo saudaDate')
+        .lean(),
+      GoldSauda.find({
+        partyId: { $in: partyIds },
+        status: { $in: ['pending', 'partial'] },
+        isDeleted: false
+      })
+        .select('partyId quantity delivered rate saudaType goldCategory saudaNo saudaDate ratePer')
+        .lean(),
+    ]);
+
+    // Index puggas by invoice and by id
+    const puggasByInvoice = {};
+    const puggaById = {};
+    allPuggas.forEach(p => {
+      puggaById[p._id.toString()] = p;
+      if (p.invoiceId) {
+        const invId = p.invoiceId.toString();
+        if (!puggasByInvoice[invId]) puggasByInvoice[invId] = [];
+        puggasByInvoice[invId].push(p);
+      }
+    });
+
+    // Index sauda cuts by invoiceId
+    // Note: Do not filter out !c.saudaId because uncut fine calculation needs all cut fine deducted
+    const cutsByInvoice = {};
+    saudaCuts.forEach(c => {
+      if (!c.invoiceId) return;
+      const invId = c.invoiceId.toString();
+      if (!cutsByInvoice[invId]) cutsByInvoice[invId] = [];
+      cutsByInvoice[invId].push(c);
+    });
+
+    const getCutsAmount = (cuts) => {
+      return cuts.reduce((sum, c) => sum + Math.trunc(((c.fine || 0) * (c.saudaId?.rate || 0)) / 1000), 0);
+    };
+
+    const getCutsFine = (cuts) => {
+      return cuts.reduce((sum, c) => sum + (Number(c.fine) || 0), 0);
+    };
+
+    // Index pending saudas by partyId (Silver and Gold)
+    const pendingSaudasByParty = {};
+    (pendingSaudas || []).forEach(s => {
+      const pid = s.partyId?.toString();
+      if (!pid) return;
+      const qty = parseFloat(s.quantity) || 0;
+      const delivered = parseFloat(s.delivered) || 0;
+      const crossQty = parseFloat(s.crossQuantity) || 0;
+      if ((qty - delivered - crossQty) <= 0.001) return;
+      if (!pendingSaudasByParty[pid]) pendingSaudasByParty[pid] = [];
+      pendingSaudasByParty[pid].push({
+        ...s,
+        isGold: false,
+        ratePer: 1000,
+        saudaCategory: s.saudaCategory || 'kachi'
+      });
+    });
+
+    (pendingGoldSaudas || []).forEach(s => {
+      const pid = s.partyId?.toString();
+      if (!pid) return;
+      if (!pendingSaudasByParty[pid]) pendingSaudasByParty[pid] = [];
+      pendingSaudasByParty[pid].push({
+        ...s,
+        isGold: true,
+        ratePer: s.ratePer || 10,
+        goldCategory: s.goldCategory || 'fine',
+        saudaCategory: s.goldCategory || 'fine'
+      });
+    });
+
+    // Initialize party map
+    const partyMap = {};
+    parties.forEach(p => {
+      const pid = p._id.toString();
+      const rawOpening = Math.abs(Math.trunc(p.openingBalance || 0));
+      const isDena = p.openingBalanceType === 'dena';
+      const openingDebit = (rawOpening > 0 && isDena) ? rawOpening : 0;
+      const openingCredit = (rawOpening > 0 && !isDena) ? rawOpening : 0;
+
+      partyMap[pid] = {
+        partyId: p._id,
+        partyName: p.partyName,
+        openingDebit,
+        openingCredit,
+        totalDebit: openingDebit,
+        totalCredit: openingCredit,
+        kachiJama: 0,
+        kachiLeni: 0,
+        chorsaJama: 0,
+        chorsaLeni: 0,
+        bankJama: 0,
+        bankLeni: 0,
+      };
+    });
+
+    // 1. Process Incoming Invoices (Purchases)
+    incomingInvoices.forEach(inv => {
+      const pid = inv.partyId?.toString();
+      if (!partyMap[pid]) return;
+      const cuts = cutsByInvoice[inv._id.toString()] || [];
+      const amt = inv.amount ? Math.trunc(inv.amount) : getCutsAmount(cuts);
+      if (inv.isReturn) {
+        partyMap[pid].totalCredit += amt; // Purchase Return = Credit
+      } else {
+        partyMap[pid].totalDebit += amt; // Purchase = Debit
+      }
+
+      // Fine calculations
+      const puggas = puggasByInvoice[inv._id.toString()] || [];
+      const totalFine = puggas.reduce((sum, p) => sum + roundToHalf((Number(p.weight) * Number(p.touch)) / 100), 0);
+      const cutFine = getCutsFine(cuts);
+      const uncutFine = roundToHalf(Math.max(0, totalFine - cutFine));
+      if (uncutFine > 0) {
+        if (inv.isReturn) {
+          partyMap[pid].kachiLeni += uncutFine;
+        } else {
+          partyMap[pid].kachiJama += uncutFine;
+        }
+      }
+    });
+
+    // 2. Process Sales Invoices
+    salesInvoices.forEach(si => {
+      const pid = si.partyId?.toString();
+      if (!partyMap[pid]) return;
+      const cuts = cutsByInvoice[si._id.toString()] || [];
+      const amt = si.amount ? Math.trunc(si.amount) : getCutsAmount(cuts);
+      if (si.isReturn) {
+        partyMap[pid].totalDebit += amt; // Sales Return = Debit
+      } else {
+        partyMap[pid].totalCredit += amt; // Sales = Credit
+      }
+
+      // Fine calculations
+      const puggas = si.paggaIds || [];
+      const totalFine = puggas.reduce((sum, p) => sum + roundToHalf((Number(p.weight) * Number(p.touch)) / 100), 0);
+      const cutFine = getCutsFine(cuts);
+      const uncutFine = roundToHalf(Math.max(0, totalFine - cutFine));
+      if (uncutFine > 0) {
+        if (si.isReturn) {
+          partyMap[pid].kachiJama += uncutFine;
+        } else {
+          partyMap[pid].kachiLeni += uncutFine;
+        }
+      }
+    });
+
+    // 3. Process Pakki Records (Chorsa & Bank)
+    pakkiRecords.forEach(pr => {
+      const pid = pr.partyId?.toString();
+      if (!partyMap[pid]) return;
+      const cuts = cutsByInvoice[pr._id.toString()] || [];
+      const amt = pr.amount ? Math.trunc(pr.amount) : getCutsAmount(cuts);
+      if (pr.type === 'buy') {
+        partyMap[pid].totalDebit += amt;
+      } else {
+        partyMap[pid].totalCredit += amt;
+      }
+
+      // Fine calculations
+      const totalFine = Number(pr.weight) || 0;
+      const cutFine = getCutsFine(cuts);
+      const uncutFine = roundToHalf(Math.max(0, totalFine - cutFine));
+      if (uncutFine > 0) {
+        const isBuy = pr.type === 'buy';
+        if (pr.chorsaType === 'bank-9999') {
+          if (isBuy) partyMap[pid].bankJama += uncutFine;
+          else partyMap[pid].bankLeni += uncutFine;
+        } else {
+          if (isBuy) partyMap[pid].chorsaJama += uncutFine;
+          else partyMap[pid].chorsaLeni += uncutFine;
+        }
+      }
+    });
+
+    // 4. Process Payments
+    payments.forEach(pay => {
+      const pid = pay.partyId?.toString();
+      if (!partyMap[pid]) return;
+      const amt = Math.trunc(pay.amount || 0);
+      if (pay.paymentType === 'incoming') {
+        partyMap[pid].totalDebit += amt; // Incoming Payment = Debit
+      } else if (pay.paymentType === 'outgoing') {
+        partyMap[pid].totalCredit += amt; // Outgoing Payment = Credit
+      }
+    });
+
+    // 5. Process Credit & Debit Notes
+    notes.forEach(note => {
+      const pid = note.partyId?.toString();
+      if (!partyMap[pid]) return;
+      const amt = Math.trunc(note.amount || 0);
+      if (note.noteType === 'debit') {
+        partyMap[pid].totalDebit += amt; // Debit Note = Debit
+      } else if (note.noteType === 'credit') {
+        partyMap[pid].totalCredit += amt; // Credit Note = Credit
+      }
+    });
+
+    // 6. Process Cross Cuts
+    crossCuts.forEach(cc => {
+      const profitLoss = Math.trunc(cc.profitLoss || 0);
+      const isDebit = cc.creditDebitType === 'debit';
+      const absAmount = Math.abs(profitLoss);
+
+      if (cc.sourceSaudaId?.partyId) {
+        const pid = cc.sourceSaudaId.partyId.toString();
+        if (partyMap[pid]) {
+          if (isDebit) partyMap[pid].totalDebit += absAmount;
+          else partyMap[pid].totalCredit += absAmount;
+        }
+      }
+      if (cc.targetSaudaId?.partyId) {
+        const pid = cc.targetSaudaId.partyId.toString();
+        if (partyMap[pid]) {
+          if (isDebit) partyMap[pid].totalDebit += absAmount;
+          else partyMap[pid].totalCredit += absAmount;
+        }
+      }
+    });
+
+    // Grand Totals
+    let grandTotalLena = 0;
+    let grandTotalDena = 0;
+    let grandTotalKachiJama = 0;
+    let grandTotalKachiLeni = 0;
+    let grandTotalChorsaJama = 0;
+    let grandTotalChorsaLeni = 0;
+    let grandTotalPurchasePendingQty = 0;
+    let grandTotalPurchasePendingVal = 0;
+    let grandTotalSalesPendingQty = 0;
+    let grandTotalSalesPendingVal = 0;
+    let totalPartiesWithPendingDelivery = 0;
+
+    const rows = parties.map(p => {
+      const stat = partyMap[p._id.toString()];
+
+      // Ledger net balance: totalDebit - totalCredit
+      // If balance < 0 (Credit > Debit): Party se LENA HAI!
+      // If balance > 0 (Debit > Credit): Party ko DENA HAI!
+      const net = stat.totalDebit - stat.totalCredit;
+      const isLena = net < 0;
+      const isDena = net > 0;
+      const netAmount = Math.abs(net);
+
+      const lenaAmount = isLena ? netAmount : 0;
+      const denaAmount = isDena ? netAmount : 0;
+      const status = isLena ? 'lena' : isDena ? 'dena' : 'clear';
+
+      grandTotalLena += lenaAmount;
+      grandTotalDena += denaAmount;
+
+      // Fine net calculations
+      const kachiNet = roundToHalf(stat.kachiJama - stat.kachiLeni);
+      const chorsaNet = roundToHalf(stat.chorsaJama - stat.chorsaLeni);
+      const bankNet = roundToHalf(stat.bankJama - stat.bankLeni);
+
+      grandTotalKachiJama += stat.kachiJama;
+      grandTotalKachiLeni += stat.kachiLeni;
+      grandTotalChorsaJama += stat.chorsaJama;
+      grandTotalChorsaLeni += stat.chorsaLeni;
+
+      // Pending Delivery calculations
+      const pSaudas = pendingSaudasByParty[p._id.toString()] || [];
+      let pQty = 0;
+      let pVal = 0;
+      let sQty = 0;
+      let sVal = 0;
+
+      const catMap = {
+        'kachi': { key: 'kachi', label: 'Kachi Fine', pQty: 0, pVal: 0, sQty: 0, sVal: 0, count: 0, isGold: false },
+        'chorsa-999': { key: 'chorsa-999', label: 'Chorsa 999', pQty: 0, pVal: 0, sQty: 0, sVal: 0, count: 0, isGold: false },
+        'bank-9999': { key: 'bank-9999', label: 'Bank 9999', pQty: 0, pVal: 0, sQty: 0, sVal: 0, count: 0, isGold: false },
+        'fine': { key: 'fine', label: 'Gold Fine 99.50', pQty: 0, pVal: 0, sQty: 0, sVal: 0, count: 0, isGold: true },
+        'kacha': { key: 'kacha', label: 'Gold Kacha', pQty: 0, pVal: 0, sQty: 0, sVal: 0, count: 0, isGold: true }
+      };
+
+      pSaudas.forEach(s => {
+        const qty = parseFloat(s.quantity) || 0;
+        const delivered = parseFloat(s.delivered) || 0;
+        const crossQty = parseFloat(s.crossQuantity) || 0;
+        const pending = Math.max(0, qty - delivered - crossQty);
+        const rate = parseFloat(s.rate) || 0;
+        const isGold = !!s.isGold;
+        const cKey = isGold ? (s.goldCategory || 'fine') : (s.saudaCategory || 'kachi');
+        if (!catMap[cKey]) {
+          catMap[cKey] = { key: cKey, label: isGold ? (cKey === 'kacha' ? 'Gold Kacha' : 'Gold Fine 99.50') : cKey, pQty: 0, pVal: 0, sQty: 0, sVal: 0, count: 0, isGold };
+        }
+        catMap[cKey].count += 1;
+        if (s.saudaType === 'purchase') {
+          pQty += pending;
+          pVal += (pending * rate);
+          catMap[cKey].pQty += pending;
+          catMap[cKey].pVal += (pending * rate);
+        } else if (s.saudaType === 'sales') {
+          sQty += pending;
+          sVal += (pending * rate);
+          catMap[cKey].sQty += pending;
+          catMap[cKey].sVal += (pending * rate);
+        }
+      });
+
+      const pAvg = pQty > 0 ? Math.round(pVal / pQty) : 0;
+      const sAvg = sQty > 0 ? Math.round(sVal / sQty) : 0;
+      const netPending = roundToHalf(pQty - sQty);
+      const absNet = Math.abs(netPending);
+      const netAvg = netPending > 0 ? pAvg : (netPending < 0 ? sAvg : 0);
+      const deliveryStatus = netPending > 0 ? 'leni' : (netPending < 0 ? 'deni' : 'clear');
+
+      if (pQty > 0 || sQty > 0) {
+        totalPartiesWithPendingDelivery++;
+      }
+      grandTotalPurchasePendingQty += pQty;
+      grandTotalPurchasePendingVal += pVal;
+      grandTotalSalesPendingQty += sQty;
+      grandTotalSalesPendingVal += sVal;
+
+      const deliveryCategories = Object.values(catMap).filter(c => c.count > 0).map(c => {
+        const cpAvg = c.pQty > 0 ? Math.round(c.pVal / c.pQty) : 0;
+        const csAvg = c.sQty > 0 ? Math.round(c.sVal / c.sQty) : 0;
+        const cNet = roundToHalf(c.pQty - c.sQty);
+        const divisor = c.isGold ? 10 : 1000;
+        return {
+          key: c.key,
+          label: c.label,
+          isGold: c.isGold,
+          pQty: roundToHalf(c.pQty),
+          pAvg: cpAvg,
+          pAmt: Math.round(c.pVal / divisor),
+          sQty: roundToHalf(c.sQty),
+          sAvg: csAvg,
+          sAmt: Math.round(c.sVal / divisor),
+          netQty: cNet,
+          absNet: Math.abs(cNet),
+          netAvg: cNet > 0 ? cpAvg : (cNet < 0 ? csAvg : 0),
+          status: cNet > 0 ? 'leni' : (cNet < 0 ? 'deni' : 'clear'),
+          count: c.count
+        };
+      });
+
+      return {
+        partyId: p._id,
+        partyName: p.partyName,
+        contactNo: p.contactNo,
+        payment: {
+          lena: lenaAmount,
+          dena: denaAmount,
+          totalDebit: stat.totalDebit,
+          totalCredit: stat.totalCredit,
+          netBalance: net,
+          status, // 'lena' | 'dena' | 'clear'
+          netAmount,
+        },
+        fine: {
+          kachi: {
+            jamaFine: roundToHalf(stat.kachiJama),
+            leniFine: roundToHalf(stat.kachiLeni),
+            netFine: kachiNet,
+            status: kachiNet > 0 ? 'deni' : kachiNet < 0 ? 'leni' : 'clear',
+            absNet: Math.abs(kachiNet),
+          },
+          chorsa999: {
+            jamaFine: roundToHalf(stat.chorsaJama),
+            leniFine: roundToHalf(stat.chorsaLeni),
+            netFine: chorsaNet,
+            status: chorsaNet > 0 ? 'deni' : chorsaNet < 0 ? 'leni' : 'clear',
+            absNet: Math.abs(chorsaNet),
+          },
+          bank9999: {
+            jamaFine: roundToHalf(stat.bankJama),
+            leniFine: roundToHalf(stat.bankLeni),
+            netFine: bankNet,
+            status: bankNet > 0 ? 'deni' : bankNet < 0 ? 'leni' : 'clear',
+            absNet: Math.abs(bankNet),
+          },
+          totalNetFine: roundToHalf(kachiNet + chorsaNet + bankNet),
+        },
+        pendingDelivery: {
+          purchaseQty: roundToHalf(pQty),
+          purchaseAvgRate: pAvg,
+          purchaseTotalAmount: Math.round(pVal / 1000),
+          salesQty: roundToHalf(sQty),
+          salesAvgRate: sAvg,
+          salesTotalAmount: Math.round(sVal / 1000),
+          netQty: netPending,
+          absNetQty: absNet,
+          netAvgRate: netAvg,
+          status: deliveryStatus, // 'leni' | 'deni' | 'clear'
+          hasPending: (pQty > 0 || sQty > 0),
+          totalSaudasCount: pSaudas.length,
+          categories: deliveryCategories,
+          saudas: pSaudas.map(s => {
+            const sqty = parseFloat(s.quantity) || 0;
+            const sdel = parseFloat(s.delivered) || 0;
+            const spend = Math.max(0, sqty - sdel);
+            return {
+              _id: s._id,
+              saudaNo: s.saudaNo,
+              saudaDate: s.saudaDate,
+              quantity: sqty,
+              delivered: sdel,
+              pendingQty: spend,
+              rate: parseFloat(s.rate) || 0,
+              ratePer: s.ratePer || (s.isGold ? 10 : 1000),
+              saudaType: s.saudaType,
+              saudaCategory: s.saudaCategory || (s.isGold ? 'fine' : 'kachi'),
+              goldCategory: s.goldCategory,
+              isGold: !!s.isGold
+            };
+          }),
+        },
+      };
+    });
+
+    res.status(200).json({
+      success: true,
+      data: {
+        summary: {
+          totalParties: parties.length,
+          grandTotalLena: Math.round(grandTotalLena),
+          grandTotalDena: Math.round(grandTotalDena),
+          grandNetPayment: Math.round(grandTotalLena - grandTotalDena),
+          kachi: {
+            totalJama: roundToHalf(grandTotalKachiJama),
+            totalLeni: roundToHalf(grandTotalKachiLeni),
+            net: roundToHalf(grandTotalKachiJama - grandTotalKachiLeni),
+          },
+          chorsa999: {
+            totalJama: roundToHalf(grandTotalChorsaJama),
+            totalLeni: roundToHalf(grandTotalChorsaLeni),
+            net: roundToHalf(grandTotalChorsaJama - grandTotalChorsaLeni),
+          },
+          pendingDelivery: {
+            totalPurchaseQty: roundToHalf(grandTotalPurchasePendingQty),
+            purchaseAvgRate: grandTotalPurchasePendingQty > 0 ? Math.round(grandTotalPurchasePendingVal / grandTotalPurchasePendingQty) : 0,
+            totalSalesQty: roundToHalf(grandTotalSalesPendingQty),
+            salesAvgRate: grandTotalSalesPendingQty > 0 ? Math.round(grandTotalSalesPendingVal / grandTotalSalesPendingQty) : 0,
+            netQty: roundToHalf(grandTotalPurchasePendingQty - grandTotalSalesPendingQty),
+            totalPartiesWithPending: totalPartiesWithPendingDelivery,
+          },
+        },
+        parties: rows,
+      },
+    });
+  } catch (error) {
+    console.error('Get Party Wise Report Error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error generating party-wise report',
+      error: error.message,
+    });
+  }
+};
+
 module.exports = {
   getReportSummary,
   getDailyStockReport,
+  getPartyWiseReport,
 };

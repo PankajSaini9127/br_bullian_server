@@ -8,6 +8,8 @@ const SalesInvoice = require('../models/SalesInvoice.model');
 const Sauda = require('../models/Sauda.model');
 const { generatePaymentNo } = require('../utils/paymentGenerator');
 const { calculateCashInHand } = require('./dashboard.controller');
+const { sendPaymentWhatsAppMessage } = require('../utils/whatsapp.service');
+const { getPartyNetBalance } = require('./party.controller');
 
 const createPayment = async (req, res) => {
   try {
@@ -132,6 +134,15 @@ const createPayment = async (req, res) => {
 
     const paymentObj = savedPayment.toObject();
     paymentObj.party = party;
+
+    // Trigger WhatsApp notification asynchronously with live remaining balance
+    if (party && party.contactNo) {
+      getPartyNetBalance(party._id)
+        .then(balanceInfo => sendPaymentWhatsAppMessage(party, paymentObj, balanceInfo))
+        .catch(err => {
+          console.error('Failed to send WhatsApp message for payment:', err);
+        });
+    }
 
     res.status(201).json({
       success: true,

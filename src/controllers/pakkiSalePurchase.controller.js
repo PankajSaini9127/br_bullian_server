@@ -1,10 +1,12 @@
 const PakkiSalePurchase = require('../models/PakkiSalePurchase.model');
 const Sauda = require('../models/Sauda.model');
 const InvoiceSauda = require('../models/InvoiceSauda.model');
+const Party = require('../models/Party.model');
 const PhysicalStockVerification = require('../models/PhysicalStockVerification.model');
 const CompanyProfile = require('../models/CompanyProfile.model');
 const { generatePakkiPurchaseNo, generatePakkiSaleNo } = require('../utils/pakkiSalePurchaseGenerator');
 const { generateSaudaNo } = require('../utils/saudaGenerator');
+const { sendChorsaInvoiceMessage, sendSaudaCreatedMessage } = require('../utils/whatsapp.service');
 
 const calculateCurrentStock = async (userId, chorsaType, asOfDate) => {
   const endOfAsOfDate = asOfDate ? new Date(asOfDate) : null;
@@ -144,7 +146,7 @@ const calculateCurrentStock = async (userId, chorsaType, asOfDate) => {
 
 const createPakkiSalePurchase = async (req, res) => {
   try {
-    const { partyName, partyId, date, weight, pcs, type, chorsaType } = req.body;
+    const { partyName, partyId, date, weight, pcs, type, chorsaType, skipSaudaCut } = req.body;
 
     if (!partyId || !date || !type) {
       return res.status(400).json({
@@ -178,15 +180,17 @@ const createPakkiSalePurchase = async (req, res) => {
       pcs: pcs || 0,
       type,
       chorsaType: chorsaType || 'chorsa-999',
+      skipSaudaCut: Boolean(skipSaudaCut),
       createdBy: req.user._id
     });
 
-    // Sauda cut distribution
-    const targetSaudaType = type === 'buy' ? 'purchase' : 'sales';
-    const targetSaudaCategory = chorsaType || 'chorsa-999';
+    // Sauda cut distribution (skipped if user explicitly chose direct fine metal entry)
+    if (!skipSaudaCut) {
+      const targetSaudaType = type === 'buy' ? 'purchase' : 'sales';
+      const targetSaudaCategory = chorsaType || 'chorsa-999';
 
-    let bhavcutSauda = null;
-    if (req.body.bhavcut && Number(req.body.bhavcut.weight) > 0) {
+      let bhavcutSauda = null;
+      if (req.body.bhavcut && Number(req.body.bhavcut.weight) > 0) {
       const saudaNo = await generateSaudaNo();
       bhavcutSauda = await Sauda.create({
         saudaNo,
@@ -209,11 +213,44 @@ const createPakkiSalePurchase = async (req, res) => {
       saudaCategory: targetSaudaCategory,
       status: { $in: ['pending', 'partial', 'cross'] },
       isDeleted: false
-    }).sort({ saudaDate: 1 });
+    }).sort({ saudaDate: 1, createdAt: 1 });
 
     let remainingWeight = (weight || 0) - (req.body.bhavcut ? Number(req.body.bhavcut.weight) || 0 : 0);
     const saudaUpdates = [];
     const invoiceSaudaRecords = [];
+
+    if (req.body.isFullCloseSauda) {
+      const targetSaudaId = req.body.closeSaudaId || (saudas.length > 0 ? saudas[0]._id : null);
+      let targetSauda = null;
+      if (targetSaudaId) {
+        targetSauda = saudas.find(s => s._id.toString() === targetSaudaId.toString()) || await Sauda.findById(targetSaudaId);
+      }
+      if (targetSauda) {
+        const deliveryWeight = Number(weight) || 0;
+        const prevDelivered = Number(targetSauda.delivered) || 0;
+        const newTotalDelivered = prevDelivered + deliveryWeight;
+
+        if (!targetSauda.originalQuantity) {
+          targetSauda.originalQuantity = targetSauda.quantity;
+        }
+        targetSauda.quantity = newTotalDelivered;
+        targetSauda.delivered = newTotalDelivered;
+        targetSauda.status = 'delivered';
+        targetSauda.isFullDeliveredAdjusted = true;
+        targetSauda.adjustmentNote = req.body.closeSaudaRemark || `Full delivered on ${deliveryWeight}g (Original: ${targetSauda.originalQuantity}g)`;
+        targetSauda.updatedBy = req.user._id;
+        await targetSauda.save();
+
+        invoiceSaudaRecords.push({
+          invoiceId: record._id,
+          saudaId: targetSauda._id,
+          weight: deliveryWeight,
+          fine: deliveryWeight,
+          createdBy: req.user._id
+        });
+        remainingWeight = 0;
+      }
+    }
 
     if (bhavcutSauda) {
       invoiceSaudaRecords.push({
@@ -253,10 +290,52 @@ const createPakkiSalePurchase = async (req, res) => {
       remainingWeight -= fineToUse;
     }
 
-    const writeOps = [];
-    if (saudaUpdates.length > 0) writeOps.push(Sauda.bulkWrite(saudaUpdates));
-    if (invoiceSaudaRecords.length > 0) writeOps.push(InvoiceSauda.insertMany(invoiceSaudaRecords));
-    if (writeOps.length > 0) await Promise.all(writeOps);
+      const writeOps = [];
+      if (saudaUpdates.length > 0) writeOps.push(Sauda.bulkWrite(saudaUpdates));
+      if (invoiceSaudaRecords.length > 0) writeOps.push(InvoiceSauda.insertMany(invoiceSaudaRecords));
+      if (writeOps.length > 0) await Promise.all(writeOps);
+    }
+
+    // Trigger WhatsApp notification asynchronously (Template: chorsa_invoice_template)
+    Party.findById(partyId)
+      .then(async (party) => {
+        if (party && party.contactNo) {
+          try {
+            const saudaCuts = await InvoiceSauda.find({ invoiceId: record._id, isDeleted: false })
+              .populate('saudaId', 'saudaNo saudaDate quantity delivered rate status isBhavCut');
+
+            const formattedCuts = saudaCuts.map(cut => ({
+              saudaNo: cut.saudaId?.saudaNo,
+              cutWeight: cut.weight,
+              cutFine: cut.fine,
+              rate: cut.saudaId?.rate,
+              isBhavCut: cut.saudaId?.isBhavCut
+            }));
+
+            await sendChorsaInvoiceMessage({
+              party,
+              invoiceNo: record.invoiceNo,
+              date: record.date,
+              category: record.chorsaType,
+              type: record.type,
+              weight: record.weight,
+              saudaCuts: formattedCuts,
+              phone: party.contactNo
+            });
+
+            if (bhavcutSauda) {
+              sendSaudaCreatedMessage(party, bhavcutSauda).catch(err => {
+                console.error('[WhatsApp Notification] Error sending Pakki Bhav Cut sauda message:', err);
+              });
+            }
+          } catch (waErr) {
+            console.error('[WhatsApp Notification] Error sending Pakki invoice message:', waErr);
+          }
+        }
+      })
+      .catch((err) => {
+        console.error('[WhatsApp Notification] Error fetching party for Pakki invoice message:', err);
+      });
 
     res.status(201).json({
       success: true,
@@ -395,7 +474,7 @@ const getPakkiSalePurchaseById = async (req, res) => {
 
 const updatePakkiSalePurchase = async (req, res) => {
   try {
-    const { partyName, partyId, date, weight, pcs, type, chorsaType, isActive } = req.body;
+    const { partyName, partyId, date, weight, pcs, type, chorsaType, isActive, skipSaudaCut } = req.body;
 
     const existingRecord = await PakkiSalePurchase.findById(req.params.id);
     if (!existingRecord) {
@@ -438,15 +517,18 @@ const updatePakkiSalePurchase = async (req, res) => {
     }
     await InvoiceSauda.deleteMany({ invoiceId: existingRecord._id });
 
+    const isSkipSauda = skipSaudaCut !== undefined ? Boolean(skipSaudaCut) : existingRecord.skipSaudaCut;
+
     const record = await PakkiSalePurchase.findByIdAndUpdate(
       req.params.id,
-      { partyName, partyId, date, weight, pcs, type, chorsaType, isActive, updatedBy: req.user._id },
+      { partyName, partyId, date, weight, pcs, type, chorsaType, isActive, skipSaudaCut: isSkipSauda, updatedBy: req.user._id },
       { new: true, runValidators: true }
     );
 
-    // Apply new sauda cuts
-    const targetSaudaType = record.type === 'buy' ? 'purchase' : 'sales';
-    const targetSaudaCategory = record.chorsaType || 'chorsa-999';
+    // Apply new sauda cuts if not skipSaudaCut
+    if (!isSkipSauda) {
+      const targetSaudaType = record.type === 'buy' ? 'purchase' : 'sales';
+      const targetSaudaCategory = record.chorsaType || 'chorsa-999';
 
     let bhavcutSauda = null;
     if (req.body.bhavcut && Number(req.body.bhavcut.weight) > 0) {
@@ -472,11 +554,44 @@ const updatePakkiSalePurchase = async (req, res) => {
       saudaCategory: targetSaudaCategory,
       status: { $in: ['pending', 'partial', 'cross'] },
       isDeleted: false
-    }).sort({ saudaDate: 1 });
+    }).sort({ saudaDate: 1, createdAt: 1 });
 
     let remainingWeight = (record.weight || 0) - (req.body.bhavcut ? Number(req.body.bhavcut.weight) || 0 : 0);
     const saudaUpdates = [];
     const invoiceSaudaRecords = [];
+
+    if (req.body.isFullCloseSauda) {
+      const targetSaudaId = req.body.closeSaudaId || (saudas.length > 0 ? saudas[0]._id : null);
+      let targetSauda = null;
+      if (targetSaudaId) {
+        targetSauda = saudas.find(s => s._id.toString() === targetSaudaId.toString()) || await Sauda.findById(targetSaudaId);
+      }
+      if (targetSauda) {
+        const deliveryWeight = Number(record.weight) || 0;
+        const prevDelivered = Number(targetSauda.delivered) || 0;
+        const newTotalDelivered = prevDelivered + deliveryWeight;
+
+        if (!targetSauda.originalQuantity) {
+          targetSauda.originalQuantity = targetSauda.quantity;
+        }
+        targetSauda.quantity = newTotalDelivered;
+        targetSauda.delivered = newTotalDelivered;
+        targetSauda.status = 'delivered';
+        targetSauda.isFullDeliveredAdjusted = true;
+        targetSauda.adjustmentNote = req.body.closeSaudaRemark || `Full delivered on ${deliveryWeight}g (Original: ${targetSauda.originalQuantity}g)`;
+        targetSauda.updatedBy = req.user._id;
+        await targetSauda.save();
+
+        invoiceSaudaRecords.push({
+          invoiceId: record._id,
+          saudaId: targetSauda._id,
+          weight: deliveryWeight,
+          fine: deliveryWeight,
+          createdBy: req.user._id
+        });
+        remainingWeight = 0;
+      }
+    }
 
     if (bhavcutSauda) {
       invoiceSaudaRecords.push({
@@ -516,10 +631,21 @@ const updatePakkiSalePurchase = async (req, res) => {
       remainingWeight -= fineToUse;
     }
 
-    const writeOps = [];
-    if (saudaUpdates.length > 0) writeOps.push(Sauda.bulkWrite(saudaUpdates));
-    if (invoiceSaudaRecords.length > 0) writeOps.push(InvoiceSauda.insertMany(invoiceSaudaRecords));
-    if (writeOps.length > 0) await Promise.all(writeOps);
+      const writeOps = [];
+      if (saudaUpdates.length > 0) writeOps.push(Sauda.bulkWrite(saudaUpdates));
+      if (invoiceSaudaRecords.length > 0) writeOps.push(InvoiceSauda.insertMany(invoiceSaudaRecords));
+      if (writeOps.length > 0) await Promise.all(writeOps);
+
+      if (bhavcutSauda) {
+        Party.findById(record.partyId).then(party => {
+          if (party && party.contactNo) {
+            sendSaudaCreatedMessage(party, bhavcutSauda).catch(err => {
+              console.error('[WhatsApp Notification] Error sending Pakki Bhav Cut sauda message on update:', err);
+            });
+          }
+        }).catch(err => console.error('Party fetch error for bhavcut:', err));
+      }
+    }
 
     res.status(200).json({
       success: true,

@@ -18,6 +18,9 @@ const physicalStockVerificationRoutes = require('./src/routes/physicalStockVerif
 const metalBadlaRoutes = require('./src/routes/metalBadla.routes');
 const pakkiSalePurchaseRoutes = require('./src/routes/pakkiSalePurchase.routes');
 const reportRoutes = require('./src/routes/report.routes');
+const whatsappRoutes = require('./src/routes/whatsapp.routes');
+const goldRoutes = require('./src/routes/gold.routes');
+const directInvoiceRoutes = require('./src/routes/directInvoice.routes');
 
 const app = express();
 const PORT = process.env.PORT || 8081;
@@ -30,6 +33,8 @@ app.use(cors({
    origin: [
     "http://localhost:3000",
     "http://localhost:3001",
+    "http://localhost:3030",
+    "http://127.0.0.1:3030",
     "http://192.168.1.4:3000",
     "http://15.206.168.54:3030"
   ],
@@ -56,6 +61,9 @@ app.use('/api/physical-stock-verification', physicalStockVerificationRoutes);
 app.use('/api/metal-badla', metalBadlaRoutes);
 app.use('/api/pakki-sale-purchase', pakkiSalePurchaseRoutes);
 app.use('/api/reports', reportRoutes);
+app.use('/api/whatsapp', whatsappRoutes);
+app.use('/api/gold', goldRoutes);
+app.use('/api/direct-invoices', directInvoiceRoutes);
 
 // Health check route
 app.get('/health', (req, res) => {

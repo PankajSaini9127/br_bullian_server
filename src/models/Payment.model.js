@@ -36,6 +36,11 @@ const paymentSchema = new mongoose.Schema({
   remark: {
     type: String
   },
+  noteId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Note',
+    default: null
+  },
   isActive: {
     type: Boolean,
     default: true

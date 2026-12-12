@@ -50,6 +50,37 @@ const invoiceSchema = new mongoose.Schema({
     ref: 'Invoice',
     default: null
   },
+  bhavcutSaudaId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Sauda',
+    default: null
+  },
+  isDirect: {
+    type: Boolean,
+    default: false
+  },
+  paggaNo: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  weight: {
+    type: Number,
+    default: 0
+  },
+  touch: {
+    type: Number,
+    default: 0
+  },
+  fine: {
+    type: Number,
+    default: 0
+  },
+  remark: {
+    type: String,
+    trim: true,
+    default: ''
+  },
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
@@ -76,4 +107,4 @@ const invoiceSchema = new mongoose.Schema({
 invoiceSchema.index({ isDeleted: 1, invoiceDate: 1 });
 invoiceSchema.index({ partyId: 1, isDeleted: 1 });
 
-module.exports = mongoose.model('Invoice', invoiceSchema);
+module.exports = mongoose.models.Invoice || mongoose.model('Invoice', invoiceSchema);

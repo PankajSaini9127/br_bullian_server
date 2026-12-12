@@ -32,6 +32,33 @@ const noteSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  paymentId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Payment',
+    default: null
+  },
+  revertedInvoiceId: {
+    type: mongoose.Schema.Types.ObjectId,
+    default: null
+  },
+  revertedInvoiceNo: {
+    type: String,
+    default: ''
+  },
+  revertedInvoiceType: {
+    type: String,
+    default: ''
+  },
+  revertedSaudas: [{
+    saudaId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Sauda'
+    },
+    saudaNo: String,
+    fine: Number,
+    previousDelivered: Number,
+    newDelivered: Number
+  }],
   isActive: {
     type: Boolean,
     default: true

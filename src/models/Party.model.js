@@ -28,6 +28,20 @@ const partySchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  openingBalanceType: {
+    type: String,
+    enum: ['lena', 'dena'],
+    default: 'lena'
+  },
+  openingGoldBalance: {
+    type: Number,
+    default: 0
+  },
+  openingGoldBalanceType: {
+    type: String,
+    enum: ['lena', 'dena'],
+    default: 'lena'
+  },
   isActive: {
     type: Boolean,
     default: true
@@ -55,4 +69,4 @@ const partySchema = new mongoose.Schema({
   timestamps: true
 });
 
-module.exports = mongoose.model('Party', partySchema);
+module.exports = mongoose.models.Party || mongoose.model('Party', partySchema);

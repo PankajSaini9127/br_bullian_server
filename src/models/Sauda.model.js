@@ -19,6 +19,18 @@ const saudaSchema = new mongoose.Schema({
     type: Number,
     required: true
   },
+  originalQuantity: {
+    type: Number,
+    default: null
+  },
+  isFullDeliveredAdjusted: {
+    type: Boolean,
+    default: false
+  },
+  adjustmentNote: {
+    type: String,
+    default: null
+  },
   delivered: {
     type: Number,
     default: 0
