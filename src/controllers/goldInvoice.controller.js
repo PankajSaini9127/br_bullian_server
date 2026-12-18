@@ -147,7 +147,7 @@ const createGoldInvoice = async (req, res) => {
         saudaType: invoiceType,
         status: { $in: ['pending', 'partial'] },
         isDeleted: false
-      }).sort({ saudaDate: 1, createdAt: 1 });
+      }).sort({ saudaDate: 1 });
 
       const excessFine = bhavcutSauda ? roundTo2Decimals(bhavcut.weight) : 0;
       let remainingFine = roundTo2Decimals(Math.max(0, totalFine - excessFine));
@@ -191,12 +191,12 @@ const createGoldInvoice = async (req, res) => {
       for (const sauda of saudas) {
         if (remainingFine <= 0) break;
 
-        const saudaRem = roundTo2Decimals(Number(sauda.quantity) - Number(sauda.delivered));
+        const saudaRem = roundTo2Decimals(Number(sauda.quantity) - Number(sauda.delivered) - (Number(sauda.crossQuantity) || 0));
         if (saudaRem <= 0) continue;
 
         const fineToUse = roundTo2Decimals(Math.min(remainingFine, saudaRem));
         const newDelivered = roundTo2Decimals(Number(sauda.delivered) + fineToUse);
-        const newStatus = newDelivered >= Number(sauda.quantity) ? 'delivered' : 'partial';
+        const newStatus = (newDelivered + (Number(sauda.crossQuantity) || 0)) >= Number(sauda.quantity) ? 'delivered' : 'partial';
 
         saudaUpdates.push({
           updateOne: {
@@ -503,7 +503,8 @@ const deleteGoldInvoice = async (req, res) => {
       const sauda = await GoldSauda.findById(cut.saudaId);
       if (sauda) {
         const newDelivered = Math.max(0, roundTo2Decimals(Number(sauda.delivered) - Number(cut.fine || cut.weight)));
-        const newStatus = newDelivered <= 0 ? 'pending' : (newDelivered >= sauda.quantity ? 'delivered' : 'partial');
+        const crossQty = Number(sauda.crossQuantity) || 0;
+        const newStatus = (newDelivered + crossQty) >= sauda.quantity ? 'delivered' : (newDelivered <= 0 ? 'pending' : 'partial');
         await GoldSauda.findByIdAndUpdate(sauda._id, { delivered: newDelivered, status: newStatus });
       }
     }

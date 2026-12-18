@@ -219,7 +219,7 @@ function generateLedgerPdfBuffer({ party = {}, entries = [], summary = {}, fineS
 
       curY += 14;
 
-      const checkPageBreak = (neededHeight = 20) => {
+      const checkPageBreak = (neededHeight = 20, withLedgerHeader = true) => {
         if (curY + neededHeight > pageHeight - 35) {
           doc.addPage();
           curY = 25;
@@ -227,8 +227,12 @@ function generateLedgerPdfBuffer({ party = {}, entries = [], summary = {}, fineS
           doc.fontSize(8).font('Helvetica').fillColor('#666')
             .text(`${party.partyName || '-'} (Continued)`, marginLeft, curY, { align: 'center', width: contentWidth });
           curY += 12;
-          curY = renderTableHeader(curY);
+          if (withLedgerHeader) {
+            curY = renderTableHeader(curY);
+          }
+          return true;
         }
+        return false;
       };
 
       // Process and render entries
@@ -408,6 +412,165 @@ function generateLedgerPdfBuffer({ party = {}, entries = [], summary = {}, fineS
       });
 
       curY += 22;
+
+      // Bina Bhav Kate Chandi Leni / Deni (Uncut Silver Fine)
+      const silverCategories = [
+        { key: 'kachi', label: 'Kachi Fine (Kachi Chandi)', data: fineSummary?.kachi || {} },
+        { key: 'chorsa-999', label: 'Chorsa 999 (Chorsa Chandi)', data: fineSummary?.chorsa999 || {} },
+        { key: 'bank-9999', label: 'Bank 9999 (Bank Chandi)', data: fineSummary?.bank9999 || {} },
+      ];
+      const silverUncutEntries = (fineSummary?.uncutEntries || []).filter(
+        e => e.metal !== 'gold' && e.category !== 'gold-fine'
+      );
+      const hasSilverUncut = silverCategories.some(
+        c => (Number(c.data?.jamaFine) || 0) > 0 ||
+             (Number(c.data?.leniFine) || 0) > 0 ||
+             Math.abs(Number(c.data?.netFine) || 0) > 0.001
+      ) || silverUncutEntries.length > 0;
+
+      if (hasSilverUncut) {
+        const tableW = 555;
+        checkPageBreak(80, false);
+
+        doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#000')
+          .text('Bina Bhav Kate Chandi Leni / Deni (Uncut Silver Fine)', marginLeft, curY);
+        curY += 12;
+
+        const sumCols = {
+          category: { x: marginLeft, w: 175 },
+          jama: { x: marginLeft + 175, w: 95 },
+          leni: { x: marginLeft + 270, w: 95 },
+          net: { x: marginLeft + 365, w: 95 },
+          status: { x: marginLeft + 460, w: 95 },
+        };
+
+        // Summary Header
+        doc.rect(marginLeft, curY, tableW, 13).fill('#f1f5f9');
+        doc.rect(marginLeft, curY, tableW, 13).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
+        doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#1e293b');
+        doc.text('Category', sumCols.category.x + 4, curY + 3, { width: sumCols.category.w - 8 });
+        doc.text('Jama / Deni (g)', sumCols.jama.x, curY + 3, { width: sumCols.jama.w - 4, align: 'right' });
+        doc.text('Leni (g)', sumCols.leni.x, curY + 3, { width: sumCols.leni.w - 4, align: 'right' });
+        doc.text('Net Balance (g)', sumCols.net.x, curY + 3, { width: sumCols.net.w - 4, align: 'right' });
+        doc.text('Status (Leni / Deni)', sumCols.status.x + 4, curY + 3, { width: sumCols.status.w - 8 });
+        curY += 13;
+
+        let totalSilverJama = 0;
+        let totalSilverLeni = 0;
+
+        silverCategories.forEach((cat, idx) => {
+          const jama = Number(cat.data?.jamaFine) || 0;
+          const leni = Number(cat.data?.leniFine) || 0;
+          const net = Number(cat.data?.netFine ?? (jama - leni)) || 0;
+          totalSilverJama += jama;
+          totalSilverLeni += leni;
+
+          const isDeni = net > 0.001;
+          const isLeni = net < -0.001;
+          const statusText = isDeni ? 'Jama (Deni Hai)' : (isLeni ? 'Leni (Leni Hai)' : 'Nill (Barabar)');
+          const statusColor = isDeni ? '#047857' : (isLeni ? '#b91c1c' : '#475569');
+
+          if (idx % 2 === 1) {
+            doc.rect(marginLeft, curY, tableW, 13).fill('#f9f9f9');
+          }
+          doc.rect(marginLeft, curY, tableW, 13).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
+
+          doc.fontSize(7.2).font('Helvetica').fillColor('#000');
+          doc.text(cat.label, sumCols.category.x + 4, curY + 3, { width: sumCols.category.w - 8 });
+          doc.text(jama.toFixed(3), sumCols.jama.x, curY + 3, { width: sumCols.jama.w - 4, align: 'right' });
+          doc.text(leni.toFixed(3), sumCols.leni.x, curY + 3, { width: sumCols.leni.w - 4, align: 'right' });
+          doc.font('Helvetica-Bold').fillColor(statusColor)
+            .text(Math.abs(net).toFixed(3), sumCols.net.x, curY + 3, { width: sumCols.net.w - 4, align: 'right' });
+          doc.text(statusText, sumCols.status.x + 4, curY + 3, { width: sumCols.status.w - 8 });
+          curY += 13;
+        });
+
+        const totalSilverNet = totalSilverJama - totalSilverLeni;
+        const isTotalDeni = totalSilverNet > 0.001;
+        const isTotalLeni = totalSilverNet < -0.001;
+        const totalStatusText = isTotalDeni ? 'Kul Deni Hai (Jama)' : (isTotalLeni ? 'Kul Leni Hai (Leni)' : 'Barabar (Nill)');
+        const totalColor = isTotalDeni ? '#047857' : (isTotalLeni ? '#b91c1c' : '#334155');
+
+        doc.rect(marginLeft, curY, tableW, 14).fill('#f8fafc');
+        doc.rect(marginLeft, curY, tableW, 14).strokeColor('#333').lineWidth(0.8).stroke();
+        doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#000');
+        doc.text('Total Silver (Kul Bina Bhav Chandi)', sumCols.category.x + 4, curY + 3.5, { width: sumCols.category.w - 8 });
+        doc.text(totalSilverJama.toFixed(3), sumCols.jama.x, curY + 3.5, { width: sumCols.jama.w - 4, align: 'right' });
+        doc.text(totalSilverLeni.toFixed(3), sumCols.leni.x, curY + 3.5, { width: sumCols.leni.w - 4, align: 'right' });
+        doc.fillColor(totalColor)
+          .text(Math.abs(totalSilverNet).toFixed(3), sumCols.net.x, curY + 3.5, { width: sumCols.net.w - 4, align: 'right' });
+        doc.text(totalStatusText, sumCols.status.x + 4, curY + 3.5, { width: sumCols.status.w - 8 });
+        curY += 18;
+
+        if (silverUncutEntries.length > 0) {
+          const entryCols = {
+            date: { x: marginLeft, w: 50 },
+            invoiceNo: { x: marginLeft + 50, w: 85 },
+            type: { x: marginLeft + 135, w: 75 },
+            category: { x: marginLeft + 210, w: 65 },
+            totalFine: { x: marginLeft + 275, w: 65 },
+            cutFine: { x: marginLeft + 340, w: 65 },
+            uncutFine: { x: marginLeft + 405, w: 75 },
+            direction: { x: marginLeft + 480, w: 75 },
+          };
+
+          const renderUncutEntriesHeader = () => {
+            doc.rect(marginLeft, curY, tableW, 12).fill('#f1f5f9');
+            doc.rect(marginLeft, curY, tableW, 12).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
+            doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#1e293b');
+            doc.text('Date', entryCols.date.x, curY + 2.5, { width: entryCols.date.w, align: 'center' });
+            doc.text('Ref / Inv No', entryCols.invoiceNo.x + 3, curY + 2.5, { width: entryCols.invoiceNo.w - 6 });
+            doc.text('Type', entryCols.type.x + 3, curY + 2.5, { width: entryCols.type.w - 6 });
+            doc.text('Category', entryCols.category.x + 3, curY + 2.5, { width: entryCols.category.w - 6 });
+            doc.text('Total Fine (g)', entryCols.totalFine.x, curY + 2.5, { width: entryCols.totalFine.w - 3, align: 'right' });
+            doc.text('Cut Fine (g)', entryCols.cutFine.x, curY + 2.5, { width: entryCols.cutFine.w - 3, align: 'right' });
+            doc.text('Bina Bhav (g)', entryCols.uncutFine.x, curY + 2.5, { width: entryCols.uncutFine.w - 3, align: 'right' });
+            doc.text('Leni / Deni', entryCols.direction.x + 3, curY + 2.5, { width: entryCols.direction.w - 6 });
+            curY += 12;
+          };
+
+          checkPageBreak(35, false);
+          doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#334155')
+            .text(`Bina Bhav Entries Breakdown (${silverUncutEntries.length} Pending)`, marginLeft, curY);
+          curY += 11;
+          renderUncutEntriesHeader();
+
+          const getUncutCatLabel = (cat) => {
+            if (cat === 'chorsa-999') return 'Chorsa 999';
+            if (cat === 'bank-9999') return 'Bank 9999';
+            if (cat === 'kachi') return 'Kachi';
+            return cat || '-';
+          };
+
+          silverUncutEntries.forEach((item, eIdx) => {
+            if (checkPageBreak(13, false)) {
+              renderUncutEntriesHeader();
+            }
+            const isJama = item.direction === 'jama';
+            const dirLabel = isJama ? 'Jama (Deni)' : 'Leni';
+            const dirColor = isJama ? '#047857' : '#b91c1c';
+            const cutVal = Number(item.cutFine ?? item.settledFine ?? 0) || 0;
+
+            if (eIdx % 2 === 1) {
+              doc.rect(marginLeft, curY, tableW, 12).fill('#f9f9f9');
+            }
+            doc.rect(marginLeft, curY, tableW, 12).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
+
+            doc.fontSize(6.8).font('Helvetica').fillColor('#000');
+            doc.text(formatDate(item.date), entryCols.date.x, curY + 2.5, { width: entryCols.date.w, align: 'center' });
+            doc.text(item.invoiceNo || '-', entryCols.invoiceNo.x + 3, curY + 2.5, { width: entryCols.invoiceNo.w - 6, ellipsis: true });
+            doc.text(item.type || '-', entryCols.type.x + 3, curY + 2.5, { width: entryCols.type.w - 6, ellipsis: true });
+            doc.text(getUncutCatLabel(item.category), entryCols.category.x + 3, curY + 2.5, { width: entryCols.category.w - 6, ellipsis: true });
+            doc.text((Number(item.totalFine) || 0).toFixed(3), entryCols.totalFine.x, curY + 2.5, { width: entryCols.totalFine.w - 3, align: 'right' });
+            doc.text(cutVal.toFixed(3), entryCols.cutFine.x, curY + 2.5, { width: entryCols.cutFine.w - 3, align: 'right' });
+            doc.font('Helvetica-Bold').fillColor(dirColor)
+              .text((Number(item.uncutFine) || 0).toFixed(3), entryCols.uncutFine.x, curY + 2.5, { width: entryCols.uncutFine.w - 3, align: 'right' });
+            doc.text(dirLabel, entryCols.direction.x + 3, curY + 2.5, { width: entryCols.direction.w - 6 });
+            curY += 12;
+          });
+          curY += 8;
+        }
+      }
 
       // Pending Saudas Table (Category Wise: Kachi, Chorsa 999, Bank 9999 with Chandi Leni / Deni & Avg Bhav)
       if (pendingSaudas && pendingSaudas.length > 0) {

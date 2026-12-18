@@ -1,6 +1,5 @@
 # Dependencies
 node_modules/
-package-lock.json
 
 # Environment variables
 .env
@@ -32,3 +31,6 @@ build/
 Database/*.db
 Database/*.sqlite
 Database/*.sqlite3
+
+# Real data dumps (never commit)
+Database/*.json

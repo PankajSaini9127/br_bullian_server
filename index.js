@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
 const connectDB = require('./src/config/database.config');
 
 const authRoutes = require('./src/routes/auth.routes');
@@ -29,15 +30,17 @@ const PORT = process.env.PORT || 8081;
 connectDB();
 
 // Middleware
+// API server: CORP cross-origin so the separate-origin client can load responses (PDFs etc.)
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors({
-   origin: [
+  origin: (process.env.CORS_ORIGINS || [
     "http://localhost:3000",
     "http://localhost:3001",
     "http://localhost:3030",
     "http://127.0.0.1:3030",
     "http://192.168.1.4:3000",
     "http://15.206.168.54:3030"
-  ],
+  ].join(',')).split(',').map(s => s.trim()),
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With']
@@ -107,7 +110,6 @@ app.use((req, res) => {
 });
 
 // Start server
-// Start server
 const startServer = (port) => {
   const numericPort = Number(port) || 8081;
   const server = app.listen(numericPort, "0.0.0.0", () => {
@@ -115,14 +117,8 @@ const startServer = (port) => {
     console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
   });
   server.on('error', (err) => {
-    if (err.code === 'EADDRINUSE') {
-      const newPort = numericPort + 1;
-      console.warn(`Port ${numericPort} in use, trying ${newPort}`);
-      startServer(newPort);
-    } else {
-      console.error('Server error:', err);
-      process.exit(1);
-    }
+    console.error(err.code === 'EADDRINUSE' ? `Port ${numericPort} already in use` : 'Server error:', err);
+    process.exit(1);
   });
 };
 startServer(PORT);

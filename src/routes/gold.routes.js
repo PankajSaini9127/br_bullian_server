@@ -9,7 +9,8 @@ const {
   updateGoldSauda,
   deleteGoldSauda,
   getPartyPendingGoldSaudas,
-  closeOrAdjustGoldSauda
+  closeOrAdjustGoldSauda,
+  crossCutExistingGoldSauda
 } = require('../controllers/goldSauda.controller');
 
 const {
@@ -39,6 +40,7 @@ router.post('/sauda', createGoldSauda);
 router.get('/sauda', getAllGoldSaudas);
 router.get('/sauda/party/:partyId/pending', getPartyPendingGoldSaudas);
 router.post('/sauda/:id/close-adjust', closeOrAdjustGoldSauda);
+router.post('/sauda/:id/crosscut', crossCutExistingGoldSauda);
 router.get('/sauda/:id', getGoldSaudaById);
 router.put('/sauda/:id', updateGoldSauda);
 router.delete('/sauda/:id', deleteGoldSauda);

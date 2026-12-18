@@ -349,7 +349,7 @@ const getPartyWiseReport = async (req, res) => {
         status: { $in: ['pending', 'partial'] },
         isDeleted: false
       })
-        .select('partyId quantity delivered rate saudaType goldCategory saudaNo saudaDate ratePer')
+        .select('partyId quantity delivered crossQuantity rate saudaType goldCategory saudaNo saudaDate ratePer')
         .lean(),
     ]);
 
@@ -407,6 +407,7 @@ const getPartyWiseReport = async (req, res) => {
       if (!pendingSaudasByParty[pid]) pendingSaudasByParty[pid] = [];
       pendingSaudasByParty[pid].push({
         ...s,
+        delivered: (Number(s.delivered) || 0) + (Number(s.crossQuantity) || 0),
         isGold: true,
         ratePer: s.ratePer || 10,
         goldCategory: s.goldCategory || 'fine',

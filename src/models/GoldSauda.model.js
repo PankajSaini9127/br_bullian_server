@@ -46,6 +46,14 @@ const goldSaudaSchema = new mongoose.Schema({
     enum: ['fine', 'kacha'],
     default: 'fine'
   },
+  crossQuantity: {
+    type: Number,
+    default: 0 // grams settled via cross cut (not physically delivered)
+  },
+  isCrosscut: {
+    type: Boolean,
+    default: false
+  },
   isBhavCut: {
     type: Boolean,
     default: false

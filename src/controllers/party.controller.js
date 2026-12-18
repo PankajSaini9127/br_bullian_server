@@ -1,10 +1,11 @@
-const Party = require('../models/Party.model');
+﻿const Party = require('../models/Party.model');
 const Invoice = require('../models/Invoice.model');
 const Pugga = require('../models/Pugga.model');
 const SalesInvoice = require('../models/SalesInvoice.model');
 const InvoiceSauda = require('../models/InvoiceSauda.model');
 const Sauda = require('../models/Sauda.model');
 const SaudaCrosscut = require('../models/SaudaCrosscut.model');
+const GoldSaudaCrosscut = require('../models/GoldSaudaCrosscut.model');
 const Payment = require('../models/Payment.model');
 const Note = require('../models/Note.model');
 const PakkiSalePurchase = require('../models/PakkiSalePurchase.model');
@@ -575,9 +576,9 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
 
     // Calculate pending saudas metrics (Category-wise & Overall)
     const categoryConfig = [
-      { key: 'kachi', label: 'Kachi (कच्ची)' },
-      { key: 'chorsa-999', label: 'Chorsa 999 (चौरसा)' },
-      { key: 'bank-9999', label: 'Bank 9999 (बैंक)' }
+      { key: 'kachi', label: 'Kachi (à¤•à¤šà¥à¤šà¥€)' },
+      { key: 'chorsa-999', label: 'Chorsa 999 (à¤šà¥Œà¤°à¤¸à¤¾)' },
+      { key: 'bank-9999', label: 'Bank 9999 (à¤¬à¥ˆà¤‚à¤•)' }
     ];
 
     const byCategory = {};
@@ -598,7 +599,7 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
         isNetLeni: false,
         isNetDeni: false,
         netAvgRate: 0,
-        netText: '0.00 g (बराबर)',
+        netText: '0.00 g (à¤¬à¤°à¤¾à¤¬à¤°)',
         saudas: []
       };
     });
@@ -633,7 +634,7 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
           isNetLeni: false,
           isNetDeni: false,
           netAvgRate: 0,
-          netText: '0.00 g (बराबर)',
+          netText: '0.00 g (à¤¬à¤°à¤¾à¤¬à¤°)',
           saudas: []
         };
       }
@@ -675,8 +676,8 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
       cat.isNetDeni = net < 0;
       cat.netAvgRate = netAvg;
       cat.netText = net > 0 
-        ? `${absNet.toFixed(2)} g लेनी (Purchase)` 
-        : (net < 0 ? `${absNet.toFixed(2)} g देनी (Sales)` : '0.00 g (बराबर)');
+        ? `${absNet.toFixed(2)} g à¤²à¥‡à¤¨à¥€ (Purchase)` 
+        : (net < 0 ? `${absNet.toFixed(2)} g à¤¦à¥‡à¤¨à¥€ (Sales)` : '0.00 g (à¤¬à¤°à¤¾à¤¬à¤°)');
 
       // Alias keys for client compatibility
       cat.pQty = cat.purchasePendingQty;
@@ -711,8 +712,8 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
       isNetDeni: netPendingQty < 0,
       netAvgRate,
       netText: netPendingQty > 0 
-        ? `${absNetQty.toFixed(2)} g लेनी (Purchase Pending)` 
-        : (netPendingQty < 0 ? `${absNetQty.toFixed(2)} g देनी (Sales Pending)` : '0.00 g (बराबर)'),
+        ? `${absNetQty.toFixed(2)} g à¤²à¥‡à¤¨à¥€ (Purchase Pending)` 
+        : (netPendingQty < 0 ? `${absNetQty.toFixed(2)} g à¤¦à¥‡à¤¨à¥€ (Sales Pending)` : '0.00 g (à¤¬à¤°à¤¾à¤¬à¤°)'),
       pQty: parseFloat(purchasePendingQty.toFixed(2)),
       pAvg: purchaseAvgRate,
       pAmt: Math.round(purchaseTotalValue / 1000),
@@ -734,8 +735,8 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
     }).sort({ saudaDate: -1 });
 
     const goldCategoryConfig = [
-      { key: 'fine', label: 'Gold Fine 99.50 (सोना फाइन)' },
-      { key: 'kacha', label: 'Gold Kacha (सोना कच्चा)' }
+      { key: 'fine', label: 'Gold Fine 99.50 (à¤¸à¥‹à¤¨à¤¾ à¤«à¤¾à¤‡à¤¨)' },
+      { key: 'kacha', label: 'Gold Kacha (à¤¸à¥‹à¤¨à¤¾ à¤•à¤šà¥à¤šà¤¾)' }
     ];
 
     const goldByCategory = {};
@@ -757,7 +758,7 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
         isNetLeni: false,
         isNetDeni: false,
         netAvgRate: 0,
-        netText: '0.00 g (बराबर)',
+        netText: '0.00 g (à¤¬à¤°à¤¾à¤¬à¤°)',
         saudas: []
       };
     });
@@ -769,7 +770,7 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
 
     pendingGoldSaudas.forEach(s => {
       const qty = parseFloat(s.quantity) || 0;
-      const delivered = parseFloat(s.delivered) || 0;
+      const delivered = (parseFloat(s.delivered) || 0) + (parseFloat(s.crossQuantity) || 0);
       const pending = Math.max(0, qty - delivered);
       const rate = parseFloat(s.rate) || 0;
       const catKey = s.goldCategory || 'fine';
@@ -792,7 +793,7 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
           isNetLeni: false,
           isNetDeni: false,
           netAvgRate: 0,
-          netText: '0.00 g (बराबर)',
+          netText: '0.00 g (à¤¬à¤°à¤¾à¤¬à¤°)',
           saudas: []
         };
       }
@@ -848,8 +849,8 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
       cat.isNetDeni = net < 0;
       cat.netAvgRate = netAvg;
       cat.netText = net > 0 
-        ? `${absNet.toFixed(2)} g लेनी (Purchase)` 
-        : (net < 0 ? `${absNet.toFixed(2)} g देनी (Sales)` : '0.00 g (बराबर)');
+        ? `${absNet.toFixed(2)} g à¤²à¥‡à¤¨à¥€ (Purchase)` 
+        : (net < 0 ? `${absNet.toFixed(2)} g à¤¦à¥‡à¤¨à¥€ (Sales)` : '0.00 g (à¤¬à¤°à¤¾à¤¬à¤°)');
 
       // Alias keys and styling for client compatibility
       cat.pQty = cat.purchasePendingQty;
@@ -886,8 +887,8 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
       isNetDeni: goldNetPendingQty < 0,
       netAvgRate: goldNetAvgRate,
       netText: goldNetPendingQty > 0 
-        ? `${goldAbsNetQty.toFixed(2)} g सोना लेना है (Purchase Pending)` 
-        : (goldNetPendingQty < 0 ? `${goldAbsNetQty.toFixed(2)} g सोना देना है (Sales Pending)` : '0.00 g (बराबर)'),
+        ? `${goldAbsNetQty.toFixed(2)} g à¤¸à¥‹à¤¨à¤¾ à¤²à¥‡à¤¨à¤¾ à¤¹à¥ˆ (Purchase Pending)` 
+        : (goldNetPendingQty < 0 ? `${goldAbsNetQty.toFixed(2)} g à¤¸à¥‹à¤¨à¤¾ à¤¦à¥‡à¤¨à¤¾ à¤¹à¥ˆ (Sales Pending)` : '0.00 g (à¤¬à¤°à¤¾à¤¬à¤°)'),
       pQty: parseFloat(goldPurchasePendingQty.toFixed(2)),
       pAvg: goldPurchaseAvgRate,
       pAmt: Math.round(goldPurchaseTotalValue / 10),
@@ -978,6 +979,70 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
         details: group.details,
         dates: group.dates // Include all dates for reference
       });
+    }
+
+    // ---- Gold cross cuts ----
+    const partyGoldSaudas = await GoldSauda.find({ partyId, isDeleted: false }).select('_id');
+    const partyGoldSaudaIds = partyGoldSaudas.map(s => s._id);
+    if (partyGoldSaudaIds.length > 0) {
+      const goldCrossCuts = await GoldSaudaCrosscut.find({
+        $or: [
+          { sourceSaudaId: { $in: partyGoldSaudaIds } },
+          { targetSaudaId: { $in: partyGoldSaudaIds } }
+        ],
+        ...crosscutFilter
+      }).populate('sourceSaudaId', 'saudaNo saudaType partyId')
+        .populate('targetSaudaId', 'saudaNo saudaType partyId')
+        .sort({ crosscutDate: -1 });
+
+      const goldByTarget = {};
+      for (const cc of goldCrossCuts) {
+        if (!cc.targetSaudaId || !cc.sourceSaudaId) continue;
+        const tid = cc.targetSaudaId._id.toString();
+        if (!goldByTarget[tid]) {
+          goldByTarget[tid] = {
+            createdAt: cc.createdAt,
+            targetSaudaNo: cc.targetSaudaId.saudaNo,
+            targetSaudaType: cc.targetSaudaId.saudaType,
+            details: [],
+            dates: []
+          };
+        }
+        const g = goldByTarget[tid];
+        g.dates.push(cc.crosscutDate);
+        if (new Date(cc.createdAt) > new Date(g.createdAt)) g.createdAt = cc.createdAt;
+        g.details.push({
+          sourceSaudaNo: cc.sourceSaudaId.saudaNo,
+          sourceSaudaType: cc.sourceSaudaId.saudaType,
+          crosscutQuantity: cc.crosscutQuantity,
+          sourceRate: cc.sourceRate,
+          targetRate: cc.targetRate,
+          ratePer: cc.ratePer || 10,
+          profitLoss: cc.profitLoss,
+          creditDebitType: cc.creditDebitType,
+          amount: cc.amount,
+          crosscutDate: cc.crosscutDate
+        });
+      }
+
+      for (const tid in goldByTarget) {
+        const g = goldByTarget[tid];
+        const totalPL = g.details.reduce((sum, d) => sum + d.profitLoss, 0);
+        const sortedDates = g.dates.sort((a, b) => new Date(a) - new Date(b));
+        entries.push({
+          date: sortedDates[0],
+          createdAt: g.createdAt,
+          type: 'crosscut',
+          metal: 'gold',
+          targetSaudaNo: g.targetSaudaNo,
+          targetSaudaType: g.targetSaudaType,
+          totalProfitLoss: totalPL,
+          creditDebitType: totalPL >= 0 ? 'credit' : 'debit',
+          totalAmount: Math.abs(totalPL),
+          details: g.details,
+          dates: g.dates
+        });
+      }
     }
 
     // Sort all entries by date ascending (old first date), then by createdAt ascending
@@ -1431,7 +1496,7 @@ const cutPartyFineBhav = async (req, res) => {
 
       return res.status(201).json({
         success: true,
-        message: `Gold Bhav cut of ${numFine}g @ ₹${numRate.toLocaleString('en-IN')}/10g (₹${totalCashAmount.toLocaleString('en-IN')}) completed successfully`,
+        message: `Gold Bhav cut of ${numFine}g @ â‚¹${numRate.toLocaleString('en-IN')}/10g (â‚¹${totalCashAmount.toLocaleString('en-IN')}) completed successfully`,
         data: {
           sauda: newGoldSauda,
           totalCashAmount,
@@ -1569,7 +1634,7 @@ const cutPartyFineBhav = async (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: `Bhav cut of ${numFine}g @ ₹${numRate.toLocaleString('en-IN')} (₹${totalCashAmount.toLocaleString('en-IN')}) completed successfully`,
+      message: `Bhav cut of ${numFine}g @ â‚¹${numRate.toLocaleString('en-IN')} (â‚¹${totalCashAmount.toLocaleString('en-IN')}) completed successfully`,
       data: {
         sauda: newSauda,
         totalCashAmount,
@@ -1585,7 +1650,7 @@ const cutPartyFineBhav = async (req, res) => {
 const getPartyNetBalance = async (partyId) => {
   try {
     const party = await Party.findOne({ _id: partyId, isDeleted: false }).lean();
-    if (!party) return { net: 0, amount: 0, typeText: 'हिसाब चुकता', formattedText: '₹0' };
+    if (!party) return { net: 0, amount: 0, typeText: 'à¤¹à¤¿à¤¸à¤¾à¤¬ à¤šà¥à¤•à¤¤à¤¾', formattedText: 'â‚¹0' };
 
     const ledgerData = await fetchPartyLedgerData(partyId);
 
@@ -1624,18 +1689,18 @@ const getPartyNetBalance = async (partyId) => {
 
     const net = Math.trunc(tDebit - tCredit);
     const amount = Math.abs(net);
-    const typeText = net < 0 ? 'Bal lena' : (net > 0 ? 'Adv jma' : 'हिसाब चुकता');
+    const typeText = net < 0 ? 'Bal lena' : (net > 0 ? 'Adv jma' : 'à¤¹à¤¿à¤¸à¤¾à¤¬ à¤šà¥à¤•à¤¤à¤¾');
     return {
       net,
       amount,
       typeText,
       formattedText: net < 0 
-        ? `₹${amount.toLocaleString('en-IN')} (Bal lena)` 
-        : (net > 0 ? `₹${amount.toLocaleString('en-IN')} (Adv jma)` : '₹0 (हिसाब चुकता)')
+        ? `â‚¹${amount.toLocaleString('en-IN')} (Bal lena)` 
+        : (net > 0 ? `â‚¹${amount.toLocaleString('en-IN')} (Adv jma)` : 'â‚¹0 (à¤¹à¤¿à¤¸à¤¾à¤¬ à¤šà¥à¤•à¤¤à¤¾)')
     };
   } catch (err) {
     console.error('Error calculating party net balance:', err);
-    return { net: 0, amount: 0, typeText: 'हिसाब चुकता', formattedText: '₹0' };
+    return { net: 0, amount: 0, typeText: 'à¤¹à¤¿à¤¸à¤¾à¤¬ à¤šà¥à¤•à¤¤à¤¾', formattedText: 'â‚¹0' };
   }
 };
 
