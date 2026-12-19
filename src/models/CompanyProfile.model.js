@@ -62,4 +62,6 @@ const companyProfileSchema = new mongoose.Schema({
   timestamps: true
 });
 
+companyProfileSchema.index({ userId: 1, isDeleted: 1 });
+
 module.exports = mongoose.model('CompanyProfile', companyProfileSchema);

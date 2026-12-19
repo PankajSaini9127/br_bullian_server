@@ -98,4 +98,7 @@ const goldSaudaSchema = new mongoose.Schema({
   timestamps: true
 });
 
+goldSaudaSchema.index({ partyId: 1, isDeleted: 1, saudaDate: -1 });
+goldSaudaSchema.index({ isDeleted: 1, saudaType: 1, status: 1 });
+
 module.exports = mongoose.model('GoldSauda', goldSaudaSchema);

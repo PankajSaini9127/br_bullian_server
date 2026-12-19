@@ -135,4 +135,7 @@ const goldInvoiceSchema = new mongoose.Schema({
   timestamps: true
 });
 
+goldInvoiceSchema.index({ partyId: 1, isDeleted: 1, invoiceDate: -1 });
+goldInvoiceSchema.index({ isDeleted: 1, invoiceType: 1, invoiceDate: -1 });
+
 module.exports = mongoose.model('GoldInvoice', goldInvoiceSchema);

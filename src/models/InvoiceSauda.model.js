@@ -46,4 +46,7 @@ const invoiceSaudaSchema = new mongoose.Schema({
   timestamps: true
 });
 
+invoiceSaudaSchema.index({ invoiceId: 1, isDeleted: 1 });
+invoiceSaudaSchema.index({ saudaId: 1, isDeleted: 1 });
+
 module.exports = mongoose.model('InvoiceSauda', invoiceSaudaSchema);

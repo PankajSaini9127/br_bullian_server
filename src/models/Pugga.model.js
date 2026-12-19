@@ -71,4 +71,8 @@ const puggaSchema = new mongoose.Schema({
   timestamps: true
 });
 
+puggaSchema.index({ invoiceId: 1, isDeleted: 1 });
+puggaSchema.index({ isDeleted: 1, isSold: 1, isReturned: 1 });
+puggaSchema.index({ paggaNo: 1 });
+
 module.exports = mongoose.model('Pugga', puggaSchema);

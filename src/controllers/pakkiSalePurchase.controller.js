@@ -359,11 +359,18 @@ const getAllPakkiSalePurchase = async (req, res) => {
     if (partyId) filter.partyId = partyId;
     if (type) filter.type = type;
     if (chorsaType) filter.chorsaType = chorsaType;
-    if (startDate && endDate) {
-      filter.date = {
-        $gte: new Date(startDate),
-        $lte: new Date(endDate)
-      };
+    if (startDate || endDate) {
+      filter.date = {};
+      if (startDate) {
+        const start = new Date(startDate);
+        start.setUTCHours(0, 0, 0, 0);
+        filter.date.$gte = start;
+      }
+      if (endDate) {
+        const end = new Date(endDate);
+        end.setUTCHours(23, 59, 59, 999);
+        filter.date.$lte = end;
+      }
     }
 
     const pageNum = parseInt(page);

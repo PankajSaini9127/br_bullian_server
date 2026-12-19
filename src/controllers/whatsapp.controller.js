@@ -51,7 +51,8 @@ const checkWhatsAppStatus = async (req, res) => {
     const metaRes = await fetch(`${apiUrl}/${phoneNumberId}`, {
       headers: {
         Authorization: `Bearer ${accessToken}`
-      }
+      },
+      signal: AbortSignal.timeout(10000)
     });
 
     const data = await metaRes.json();

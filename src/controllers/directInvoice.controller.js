@@ -332,7 +332,8 @@ const getAllDirectInvoices = async (req, res) => {
     if (!type || type === 'all' || type === 'purchase') {
       const pFilter = { ...baseFilter };
       if (search) {
-        pFilter.invoiceNo = { $regex: search, $options: 'i' };
+        const { escapeRegex } = require('../utils/sanitize');
+        pFilter.invoiceNo = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
       }
       purchaseInvoices = await Invoice.find(pFilter)
         .populate('partyId', 'partyName partyCode mobileNumber city')
@@ -350,7 +351,8 @@ const getAllDirectInvoices = async (req, res) => {
     if (!type || type === 'all' || type === 'sales') {
       const sFilter = { ...baseFilter };
       if (search) {
-        sFilter.salesInvoiceNo = { $regex: search, $options: 'i' };
+        const { escapeRegex } = require('../utils/sanitize');
+        sFilter.salesInvoiceNo = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
       }
       salesInvoices = await SalesInvoice.find(sFilter)
         .populate('partyId', 'partyName partyCode mobileNumber city')

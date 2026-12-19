@@ -54,15 +54,17 @@ const createParty = async (req, res) => {
   }
 };
 
+const { escapeRegex, parsePagination } = require('../utils/sanitize');
 const getPartyDropdown = async (req, res) => {
   try {
     const { search } = req.query;
     const filter = { isDeleted: false };
 
     if (search) {
+      const safeSearch = escapeRegex(String(search).trim());
       filter.$or = [
-        { partyName: { $regex: search, $options: 'i' } },
-        { contactNo: { $regex: search, $options: 'i' } }
+        { partyName: { $regex: safeSearch, $options: 'i' } },
+        { contactNo: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 
@@ -91,17 +93,16 @@ const getAllParties = async (req, res) => {
     const filter = { isDeleted: false };
 
     if (search) {
+      const safeSearch = escapeRegex(String(search).trim());
       filter.$or = [
-        { partyName: { $regex: search, $options: 'i' } },
-        { contactNo: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
-        { gstin: { $regex: search, $options: 'i' } }
+        { partyName: { $regex: safeSearch, $options: 'i' } },
+        { contactNo: { $regex: safeSearch, $options: 'i' } },
+        { email: { $regex: safeSearch, $options: 'i' } },
+        { gstin: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 
-    const pageNum = parseInt(page);
-    const limitNum = parseInt(limit);
-      const skip = (pageNum - 1) * limitNum;
+    const { pageNum, limitNum, skip } = parsePagination(page, limit, { defaultLimit: 10, maxLimit: 500 });
 
 
     const [parties, total] = await Promise.all([
@@ -1048,13 +1049,193 @@ const fetchPartyLedgerData = async (partyId, startDate, endDate) => {
     // Sort all entries by date ascending (old first date), then by createdAt ascending
     sortLedgerEntries(entries);
 
+    // Compute Opening Balance as of the day before startDate (previous day's closing balance)
+    const baseOpeningRaw = Math.abs(Math.trunc(party.openingBalance || 0));
+    const baseOpeningType = party.openingBalanceType || (Number(party.openingBalance) < 0 ? 'dena' : 'lena');
+    let effectiveOpeningBalance = baseOpeningRaw;
+    let effectiveOpeningBalanceType = baseOpeningType;
+
+    if (startDate) {
+      const startCutoff = new Date(startDate.includes('T') ? startDate : `${startDate}T00:00:00.000Z`);
+      const beforeFilter = { $lt: startCutoff };
+
+      let prevDebit = (baseOpeningRaw > 0 && baseOpeningType === 'dena') ? baseOpeningRaw : 0;
+      let prevCredit = (baseOpeningRaw > 0 && baseOpeningType !== 'dena') ? baseOpeningRaw : 0;
+
+      const [
+        prevIncomingInvoices,
+        prevSalesInvoices,
+        prevPakkiRecords,
+        prevGoldInvoices,
+        prevPayments,
+        prevNotes,
+        prevSilverCrossCuts,
+        prevGoldCrossCuts
+      ] = await Promise.all([
+        Invoice.find({ partyId, isDeleted: false, isMetalPalta: { $ne: true }, invoiceDate: beforeFilter })
+          .select('_id isReturn')
+          .lean(),
+        SalesInvoice.find({ partyId, isDeleted: false, invoiceDate: beforeFilter })
+          .select('_id isReturn')
+          .lean(),
+        PakkiSalePurchase.find({ partyId, isDeleted: false, date: beforeFilter })
+          .select('_id type')
+          .lean(),
+        GoldInvoice.find({ partyId, isDeleted: false, invoiceDate: beforeFilter })
+          .select('_id invoiceType isReturn totalAmount totalFineWeight rate ratePer')
+          .lean(),
+        Payment.find({
+          partyId,
+          isDeleted: false,
+          $or: [{ noteId: null }, { noteId: { $exists: false } }],
+          paymentDate: beforeFilter
+        })
+          .select('paymentType amount')
+          .lean(),
+        Note.find({ partyId, isDeleted: false, date: beforeFilter })
+          .select('noteType amount')
+          .lean(),
+        partySaudaIds.length > 0
+          ? SaudaCrosscut.find({
+              $or: [
+                { sourceSaudaId: { $in: partySaudaIds } },
+                { targetSaudaId: { $in: partySaudaIds } }
+              ],
+              isDeleted: false,
+              crosscutDate: beforeFilter
+            })
+              .select('sourceSaudaId targetSaudaId profitLoss')
+              .lean()
+          : Promise.resolve([]),
+        partyGoldSaudaIds.length > 0
+          ? GoldSaudaCrosscut.find({
+              $or: [
+                { sourceSaudaId: { $in: partyGoldSaudaIds } },
+                { targetSaudaId: { $in: partyGoldSaudaIds } }
+              ],
+              isDeleted: false,
+              crosscutDate: beforeFilter
+            })
+              .select('sourceSaudaId targetSaudaId profitLoss')
+              .lean()
+          : Promise.resolve([])
+      ]);
+
+      const prevSilverInvIds = [
+        ...prevIncomingInvoices.map(i => i._id),
+        ...prevSalesInvoices.map(i => i._id),
+        ...prevPakkiRecords.map(r => r._id)
+      ];
+      const prevGoldInvIds = prevGoldInvoices.map(i => i._id);
+
+      const [prevSilverCuts, prevGoldCuts] = await Promise.all([
+        prevSilverInvIds.length > 0
+          ? InvoiceSauda.find({ invoiceId: { $in: prevSilverInvIds }, isDeleted: false })
+              .populate('saudaId', 'rate')
+              .lean()
+          : Promise.resolve([]),
+        prevGoldInvIds.length > 0
+          ? GoldInvoiceSauda.find({ invoiceId: { $in: prevGoldInvIds }, isDeleted: false })
+              .populate('saudaId', 'rate ratePer')
+              .lean()
+          : Promise.resolve([])
+      ]);
+
+      const prevSilverCutsMap = {};
+      prevSilverCuts.forEach(c => {
+        if (!c.saudaId || !c.invoiceId) return;
+        const k = c.invoiceId.toString();
+        if (!prevSilverCutsMap[k]) prevSilverCutsMap[k] = 0;
+        prevSilverCutsMap[k] += Math.trunc(((c.fine || 0) * (c.saudaId.rate || 0)) / 1000);
+      });
+
+      const prevGoldCutsMap = {};
+      prevGoldCuts.forEach(c => {
+        if (!c.saudaId || !c.invoiceId) return;
+        const k = c.invoiceId.toString();
+        if (!prevGoldCutsMap[k]) prevGoldCutsMap[k] = 0;
+        prevGoldCutsMap[k] += Math.round(((c.fine || 0) * (c.saudaId.rate || 0)) / (c.saudaId.ratePer || 10));
+      });
+
+      prevIncomingInvoices.forEach(inv => {
+        const amt = prevSilverCutsMap[inv._id.toString()] || 0;
+        if (inv.isReturn) prevCredit += amt;
+        else prevDebit += amt;
+      });
+
+      prevSalesInvoices.forEach(si => {
+        const amt = prevSilverCutsMap[si._id.toString()] || 0;
+        if (si.isReturn) prevDebit += amt;
+        else prevCredit += amt;
+      });
+
+      prevPakkiRecords.forEach(rec => {
+        const amt = prevSilverCutsMap[rec._id.toString()] || 0;
+        if (rec.type === 'buy') prevDebit += amt;
+        else prevCredit += amt;
+      });
+
+      prevGoldInvoices.forEach(gInv => {
+        const cutsAmount = prevGoldCutsMap[gInv._id.toString()] || 0;
+        let amount = Number(gInv.totalAmount) || cutsAmount || 0;
+        if (amount === 0 && gInv.rate > 0 && gInv.totalFineWeight > 0) {
+          amount = Math.round((gInv.totalFineWeight * gInv.rate) / (gInv.ratePer || 10));
+        }
+        const amt = Math.trunc(Math.round(amount));
+        const isPur = gInv.invoiceType === 'purchase';
+        const isRet = gInv.isReturn === true;
+        if (isPur) {
+          if (isRet) prevCredit += amt;
+          else prevDebit += amt;
+        } else {
+          if (isRet) prevDebit += amt;
+          else prevCredit += amt;
+        }
+      });
+
+      prevPayments.forEach(pay => {
+        const amt = Math.trunc(pay.amount || 0);
+        if (pay.paymentType === 'incoming') prevDebit += amt;
+        else if (pay.paymentType === 'outgoing') prevCredit += amt;
+      });
+
+      prevNotes.forEach(note => {
+        const amt = Math.trunc(note.amount || 0);
+        if (note.noteType === 'debit') prevDebit += amt;
+        else if (note.noteType === 'credit') prevCredit += amt;
+      });
+
+      const applyPrevCrossCuts = (list) => {
+        const grouped = {};
+        (list || []).forEach(cc => {
+          if (!cc.targetSaudaId || !cc.sourceSaudaId) return;
+          const tid = cc.targetSaudaId.toString();
+          grouped[tid] = (grouped[tid] || 0) + (Number(cc.profitLoss) || 0);
+        });
+        Object.values(grouped).forEach(totalPL => {
+          const amt = Math.abs(Math.trunc(totalPL));
+          if (totalPL >= 0) prevCredit += amt;
+          else prevDebit += amt;
+        });
+      };
+
+      applyPrevCrossCuts(prevSilverCrossCuts);
+      applyPrevCrossCuts(prevGoldCrossCuts);
+
+      const prevNet = Math.trunc(prevDebit - prevCredit);
+      effectiveOpeningBalance = Math.abs(prevNet);
+      effectiveOpeningBalanceType = prevNet > 0 ? 'dena' : 'lena';
+    }
+
     return {
       party: { 
         _id: party._id, 
         partyName: party.partyName, 
         contactNo: party.contactNo, 
-        openingBalance: party.openingBalance || 0,
-        openingBalanceType: party.openingBalanceType || (Number(party.openingBalance) < 0 ? 'dena' : 'lena'),
+        openingBalance: effectiveOpeningBalance,
+        openingBalanceType: effectiveOpeningBalanceType,
+        initialOpeningBalance: baseOpeningRaw,
+        initialOpeningBalanceType: baseOpeningType,
         openingGoldBalance: party.openingGoldBalance || 0,
         openingGoldBalanceType: party.openingGoldBalanceType || 'lena'
       },

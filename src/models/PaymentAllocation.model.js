@@ -47,4 +47,7 @@ const paymentAllocationSchema = new mongoose.Schema({
   timestamps: true
 });
 
+paymentAllocationSchema.index({ paymentId: 1, isDeleted: 1 });
+paymentAllocationSchema.index({ invoiceId: 1, invoiceType: 1, isDeleted: 1 });
+
 module.exports = mongoose.model('PaymentAllocation', paymentAllocationSchema);

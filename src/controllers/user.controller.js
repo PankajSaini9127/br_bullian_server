@@ -44,7 +44,7 @@ const updateUserRole = async (req, res) => {
     const user = await User.findByIdAndUpdate(
       req.params.id,
       { role, permissions },
-      { new: true }
+      { new: true, runValidators: true }
     ).select('-password');
     
     if (!user) {

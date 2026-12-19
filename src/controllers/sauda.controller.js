@@ -339,22 +339,31 @@ const updateSauda = async (req, res) => {
     const updateData = { partyId, saudaDate, quantity, rate, saudaType, isActive, updatedBy: req.user._id };
     if (saudaCategory) updateData.saudaCategory = saudaCategory;
 
-    // Only update delivered if provided
-    if (delivered !== undefined) {
-      updateData.delivered = delivered;
+    // Only update delivered if provided (ignore empty values so edit doesn't wipe delivered qty)
+    if (delivered !== undefined && delivered !== null && delivered !== '') {
+      const deliveredNum = Number(delivered);
+      if (isNaN(deliveredNum) || deliveredNum < 0) {
+        return res.status(400).json({ success: false, message: 'Delivered quantity अमान्य है!' });
+      }
+      updateData.delivered = deliveredNum;
 
-      // Calculate status based on delivered quantity
+      // Calculate status based on delivered + cross quantity
       const existingSauda = await Sauda.findById(req.params.id);
-      const qtyToUse = quantity !== undefined ? quantity : existingSauda.quantity;
+      if (!existingSauda) {
+        return res.status(404).json({ success: false, message: 'Sauda not found' });
+      }
+      const qtyToUse = Number(quantity !== undefined && quantity !== '' ? quantity : existingSauda.quantity);
+      const crossQty = Number(existingSauda.crossQuantity || 0);
+      const settled = Math.round((deliveredNum + crossQty) * 100) / 100;
 
-      if (delivered === 0) {
-        updateData.status = 'pending';
-      } else if (delivered < Number(qtyToUse)) {
-        updateData.status = 'partial';
-      } else if (delivered === Number(qtyToUse)) {
+      if (settled >= qtyToUse) {
         updateData.status = 'delivered';
+      } else if (deliveredNum > 0) {
+        updateData.status = 'partial';
+      } else if (crossQty > 0) {
+        updateData.status = 'cross';
       } else {
-        updateData.status = 'delivered'; // If delivered > quantity, still mark as delivered
+        updateData.status = 'pending';
       }
     }
 
@@ -709,6 +718,142 @@ const getOppositePendingSaudas = async (req, res) => {
 };
 
 /**
+ * Cross cut an EXISTING pending/partial/cross silver sauda (its pending qty)
+ * against opposite pending saudas of the same party & category.
+ * Body: { selectedSourceSaudaIds?: [], quantity?: number (default = full pending, capped by available) }
+ */
+const crossCutExistingSauda = async (req, res) => {
+  try {
+    const round2 = (n) => Math.round(Number(n) * 100) / 100;
+    const { selectedSourceSaudaIds, quantity } = req.body;
+
+    const sauda = await Sauda.findOne({ _id: req.params.id, isDeleted: false });
+    if (!sauda) return res.status(404).json({ success: false, message: 'Sauda not found' });
+    if (!['pending', 'partial', 'cross'].includes(sauda.status)) {
+      return res.status(400).json({ success: false, message: 'Sirf pending/partial sauda ki pending qty hi cross ho sakti hai' });
+    }
+
+    const deliveredVal = Number(sauda.delivered || 0);
+    const currentCross = Number(sauda.crossQuantity || 0);
+    const remaining = round2(Number(sauda.quantity || 0) - deliveredVal - currentCross);
+    if (remaining <= 0) {
+      return res.status(400).json({ success: false, message: 'Is sauda me pending quantity nahi hai' });
+    }
+
+    const sourceType = sauda.saudaType === 'sales' ? 'purchase' : 'sales';
+    const category = sauda.saudaCategory || 'kachi';
+    const filter = {
+      partyId: sauda.partyId,
+      saudaType: sourceType,
+      status: { $in: ['pending', 'partial', 'cross'] },
+      isDeleted: false,
+      isActive: true,
+      _id: { $ne: sauda._id }
+    };
+    const selectedIds = Array.isArray(selectedSourceSaudaIds) ? selectedSourceSaudaIds : [];
+    if (selectedIds.length > 0) filter._id = { $in: selectedIds, $ne: sauda._id };
+    if (category === 'kachi') {
+      filter.$or = [
+        { saudaCategory: 'kachi' },
+        { saudaCategory: { $exists: false } },
+        { saudaCategory: null }
+      ];
+    } else {
+      filter.saudaCategory = category;
+    }
+
+    const sources = await Sauda.find(filter).sort({ saudaDate: 1, createdAt: 1 });
+    const available = sources
+      .map((s) => ({
+        doc: s,
+        avail: round2(Number(s.quantity || 0) - Number(s.delivered || 0) - Number(s.crossQuantity || 0))
+      }))
+      .filter((s) => s.avail > 0);
+    const totalAvail = round2(available.reduce((sum, s) => sum + s.avail, 0));
+    if (totalAvail <= 0) {
+      return res.status(400).json({ success: false, message: 'Opposite pending sauda available nahi hai' });
+    }
+
+    const hasQty = quantity !== undefined && quantity !== null && quantity !== '';
+    const requested = hasQty ? round2(quantity) : round2(Math.min(remaining, totalAvail));
+    if (isNaN(requested) || requested <= 0 || requested > remaining) {
+      return res.status(400).json({ success: false, message: `Cross quantity 0 se zyada aur ${remaining}g tak honi chahiye` });
+    }
+    if (requested > totalAvail) {
+      return res.status(400).json({ success: false, message: `Opposite pending sirf ${totalAvail}g available hai` });
+    }
+
+    const targetRate = Number(sauda.rate);
+    const isSourceBuy = sourceType === 'purchase';
+    let left = requested;
+    let totalPL = 0;
+    const details = [];
+    for (const { doc, avail } of available) {
+      if (left <= 0) break;
+      const cutQty = round2(Math.min(left, avail));
+      const sourceRate = Number(doc.rate);
+      const buyRate = isSourceBuy ? sourceRate : targetRate;
+      const sellRate = isSourceBuy ? targetRate : sourceRate;
+      const pl = round2((sellRate - buyRate) * (cutQty / 1000));
+      totalPL += pl;
+      left = round2(left - cutQty);
+      details.push({ doc, cutQty, pl, sourceRate });
+    }
+    totalPL = round2(totalPL);
+    const creditDebitType = totalPL >= 0 ? 'credit' : 'debit';
+    const amount = Math.abs(totalPL);
+
+    for (const d of details) {
+      await SaudaCrosscut.create({
+        sourceSaudaId: d.doc._id,
+        targetSaudaId: sauda._id,
+        crosscutDate: new Date(),
+        crosscutQuantity: d.cutQty,
+        sourceRate: d.sourceRate,
+        targetRate,
+        targetQuantity: requested,
+        profitLoss: d.pl,
+        creditDebitType,
+        amount,
+        description: `Pending qty cross (edit) - Sauda #${sauda.saudaNo}`,
+        status: 'completed',
+        createdBy: req.user._id
+      });
+
+      const newCross = round2(Number(d.doc.crossQuantity || 0) + d.cutQty);
+      const settled = round2(Number(d.doc.delivered || 0) + newCross) >= Number(d.doc.quantity);
+      await Sauda.findByIdAndUpdate(d.doc._id, {
+        crossQuantity: newCross,
+        isCrosscut: true,
+        status: settled ? 'delivered' : 'cross',
+        updatedBy: req.user._id
+      });
+    }
+
+    const myCross = round2(currentCross + requested);
+    const mySettled = round2(deliveredVal + myCross) >= Number(sauda.quantity);
+    sauda.crossQuantity = myCross;
+    sauda.isCrosscut = true;
+    sauda.status = mySettled ? 'delivered' : 'cross';
+    sauda.updatedBy = req.user._id;
+    await sauda.save();
+
+    const populated = await Sauda.findById(sauda._id).populate('partyId', 'partyName contactNo');
+    res.status(200).json({
+      success: true,
+      message: 'Cross cut successful',
+      data: {
+        sauda: populated,
+        crosscut: { quantity: requested, creditDebitType, amount, profitLoss: totalPL }
+      }
+    });
+  } catch (error) {
+    console.error('Cross cut existing sauda error:', error);
+    res.status(500).json({ success: false, message: 'Error cross cutting sauda', error: error.message });
+  }
+};
+
+/**
  * Close or adjust a pending sauda to full delivered status
  * Allows closing sauda on current delivered weight (e.g. 4990g of 5000g)
  * or setting a custom weight (e.g. 5015g) and marking it delivered.
@@ -785,5 +930,6 @@ module.exports = {
   getPartyPendingKachiSaudas,
   getOppositePendingSaudas,
   closeSaudaOrAdjust,
+  crossCutExistingSauda,
 };
 

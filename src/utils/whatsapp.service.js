@@ -47,7 +47,8 @@ async function sendWhatsAppRequest(to, payload) {
     const response = await fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000)
     });
 
     const data = await response.json();
@@ -86,7 +87,8 @@ async function uploadMediaToWhatsApp(buffer, filename = 'invoice.pdf', mimeType 
     headers: {
       Authorization: `Bearer ${WHATSAPP_ACCESS_TOKEN}`
     },
-    body: formData
+    body: formData,
+    signal: AbortSignal.timeout(20000)
   });
 
   const data = await response.json();

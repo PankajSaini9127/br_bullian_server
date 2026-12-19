@@ -153,8 +153,8 @@ function generateLedgerPdfBuffer({ party = {}, entries = [], summary = {}, fineS
         doc.text('Type', cols.type.x + 2, yPos + 3, { width: cols.type.w - 4 });
         doc.text('Particulars', cols.particulars.x + 2, yPos + 3, { width: cols.particulars.w - 4 });
         doc.text('Fine (g)', cols.fine.x, yPos + 3, { width: cols.fine.w - 3, align: 'right' });
-        doc.text('Debit (Rs)', cols.debit.x, yPos + 3, { width: cols.debit.w - 3, align: 'right' });
-        doc.text('Credit (Rs)', cols.credit.x, yPos + 3, { width: cols.credit.w - 3, align: 'right' });
+        doc.text('Debit (Aaya)', cols.debit.x, yPos + 3, { width: cols.debit.w - 3, align: 'right' });
+        doc.text('Credit (Gya)', cols.credit.x, yPos + 3, { width: cols.credit.w - 3, align: 'right' });
         doc.text('Balance (Rs)', cols.balance.x, yPos + 3, { width: cols.balance.w - 3, align: 'right' });
 
         // Draw dotted cell separators in header

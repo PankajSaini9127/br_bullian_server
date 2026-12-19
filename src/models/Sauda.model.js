@@ -106,4 +106,7 @@ const saudaSchema = new mongoose.Schema({
   timestamps: true
 });
 
+saudaSchema.index({ partyId: 1, isDeleted: 1, saudaDate: -1 });
+saudaSchema.index({ isDeleted: 1, saudaType: 1, status: 1 });
+
 module.exports = mongoose.model('Sauda', saudaSchema);

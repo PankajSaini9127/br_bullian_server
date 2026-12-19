@@ -3,6 +3,7 @@ const { rateLimit } = require('express-rate-limit');
 const router = express.Router();
 const { register, login, getProfile } = require('../controllers/auth.controller');
 const authMiddleware = require('../middleware/auth.middleware');
+const { rbacMiddleware } = require('../middleware/rbac.middleware');
 
 // Brute-force protection: max 10 attempts per 15 minutes per IP
 const authLimiter = rateLimit({
@@ -16,7 +17,7 @@ const authLimiter = rateLimit({
   }
 });
 
-router.post('/register', authLimiter, register);
+router.post('/register', authLimiter, authMiddleware, rbacMiddleware(['admin', 'super_admin']), register);
 router.post('/login', authLimiter, login);
 router.get('/profile', authMiddleware, getProfile);
 

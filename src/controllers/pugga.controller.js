@@ -38,6 +38,7 @@ const createPugga = async (req, res) => {
   }
 };
 
+const { escapeRegex, parsePagination } = require('../utils/sanitize');
 const getAllPuggas = async (req, res) => {
   try {
     const { invoiceId, search, page = 1, limit = 10 } = req.query;
@@ -47,9 +48,10 @@ const getAllPuggas = async (req, res) => {
     }
 
     if (search) {
+      const safeSearch = escapeRegex(String(search).trim());
       const searchNum = Number(search);
       filter.$or = [
-        { paggaNo: { $regex: search, $options: 'i' } },
+        { paggaNo: { $regex: safeSearch, $options: 'i' } },
         { weight: isNaN(searchNum) ? undefined : searchNum },
         { touch: isNaN(searchNum) ? undefined : searchNum },
       ].filter(c => Object.values(c)[0] !== undefined);
@@ -64,9 +66,7 @@ const getAllPuggas = async (req, res) => {
       }
     }
 
-    const pageNum = parseInt(page);
-    const limitNum = parseInt(limit);
-    const skip = (pageNum - 1) * limitNum;
+    const { pageNum, limitNum, skip } = parsePagination(page, limit, { defaultLimit: 10, maxLimit: 500 });
 
     const puggas = await Pugga.find(filter)
       .populate({
