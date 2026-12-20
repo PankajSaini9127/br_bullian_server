@@ -71,10 +71,11 @@ const initDatabase = async () => {
   const userCount = await User.countDocuments();
 
   if (userCount === 0) {
-    const username = (process.env.SEED_ADMIN_USERNAME || 'admin').trim();
-    const email = (process.env.SEED_ADMIN_EMAIL || 'admin@brbullian.com')
+    const username = (process.env.SEED_ADMIN_USERNAME || 'pankaj').trim();
+    const email = (process.env.SEED_ADMIN_EMAIL || 'pankajsolanki6008@gmail.com')
       .trim()
       .toLowerCase();
+    const mobileNumber = (process.env.SEED_ADMIN_MOBILE || '8239879127').trim();
     const password = process.env.SEED_ADMIN_PASSWORD || 'Admin@123';
     const role = process.env.SEED_ADMIN_ROLE || 'admin';
 
@@ -82,6 +83,7 @@ const initDatabase = async () => {
       const defaultUser = await User.create({
         username,
         email,
+        mobileNumber,
         password,
         role,
         permissions: ['all'],
@@ -91,6 +93,7 @@ const initDatabase = async () => {
       console.log('Default admin user created:', {
         username: defaultUser.username,
         email: defaultUser.email,
+        mobileNumber: defaultUser.mobileNumber,
         role: defaultUser.role,
       });
 

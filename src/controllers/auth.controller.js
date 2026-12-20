@@ -57,11 +57,16 @@ const login = async (req, res) => {
       });
     }
 
-    console.log(username)
+    const identifier = String(username).trim();
+    const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-    const user = await User.findOne({ username });
+    const user = await User.findOne({
+      $or: [
+        { username: { $regex: `^${escaped}$`, $options: 'i' } },
+        { email: identifier.toLowerCase() }
+      ]
+    });
 
-    console.log(user)
     if (!user) {
       return res.status(401).json({ 
         success: false, 
