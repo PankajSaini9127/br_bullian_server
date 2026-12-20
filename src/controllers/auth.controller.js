@@ -57,6 +57,8 @@ const login = async (req, res) => {
       });
     }
 
+    console.log(username)
+
     const user = await User.findOne({ username });
     if (!user) {
       return res.status(401).json({ 
@@ -91,6 +93,8 @@ const login = async (req, res) => {
       }
     });
   } catch (error) {
+
+    console.log(error)
     res.status(500).json({ 
       success: false, 
       message: 'Error logging in', 
