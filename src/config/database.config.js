@@ -1,3 +1,4 @@
+const dns = require('dns');
 const mongoose = require('mongoose');
 
 const redactMongoUri = (uri) => {
@@ -28,9 +29,27 @@ const connectDB = async () => {
     }
 
     console.log(`Connecting to MongoDB: ${redactMongoUri(mongoUri)}`);
-    const conn = await mongoose.connect(mongoUri, {
-      serverSelectionTimeoutMS: 10000,
-    });
+    let conn;
+    try {
+      conn = await mongoose.connect(mongoUri, {
+        serverSelectionTimeoutMS: 10000,
+      });
+    } catch (err) {
+      if (
+        mongoUri.startsWith('mongodb+srv://') &&
+        /querySrv|ECONNREFUSED|ETIMEOUT|ENOTFOUND/i.test(err.message)
+      ) {
+        console.warn(
+          'SRV DNS lookup failed with system DNS; retrying with Google/Cloudflare DNS (8.8.8.8, 1.1.1.1)...'
+        );
+        dns.setServers(['8.8.8.8', '1.1.1.1']);
+        conn = await mongoose.connect(mongoUri, {
+          serverSelectionTimeoutMS: 10000,
+        });
+      } else {
+        throw err;
+      }
+    }
     console.log(`MongoDB Connected: ${conn.connection.host}`);
     return conn;
   } catch (error) {
