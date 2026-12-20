@@ -5,6 +5,7 @@ const helmet = require('helmet');
 const mongoose = require('mongoose');
 const { rateLimit } = require('express-rate-limit');
 const connectDB = require('./src/config/database.config');
+const initDatabase = require('./src/utils/initDatabase');
 
 const authRoutes = require('./src/routes/auth.routes');
 const userRoutes = require('./src/routes/user.routes');
@@ -175,9 +176,10 @@ process.on('uncaughtException', (err) => {
   shutdown('uncaughtException');
 });
 
-// Connect to database first, then start HTTP server
+// Connect to database first, initialize collections/default user if missing, then start HTTP server
 const startServer = async (port) => {
   await connectDB();
+  await initDatabase();
   const numericPort = Number(port) || 8081;
   server = app.listen(numericPort, '0.0.0.0', () => {
     console.log(`Server is running on port ${numericPort}`);
