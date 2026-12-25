@@ -1,9 +1,9 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const pakkiSalePurchaseSchema = new mongoose.Schema({
   invoiceNo: {
     type: String,
-    unique: true,
     trim: true
   },
   partyName: {
@@ -81,6 +81,8 @@ const pakkiSalePurchaseSchema = new mongoose.Schema({
   timestamps: true
 });
 
+pakkiSalePurchaseSchema.plugin(tenantPlugin);
+pakkiSalePurchaseSchema.index({ companyId: 1, invoiceNo: 1 }, { unique: true, sparse: true });
 pakkiSalePurchaseSchema.index({ isDeleted: 1, date: 1 });
 pakkiSalePurchaseSchema.index({ partyId: 1, isDeleted: 1 });
 

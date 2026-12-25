@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const goldSaudaCrosscutSchema = new mongoose.Schema({
   sourceSaudaId: { type: mongoose.Schema.Types.ObjectId, ref: 'GoldSauda', required: true },
@@ -19,5 +20,7 @@ const goldSaudaCrosscutSchema = new mongoose.Schema({
   isDeleted: { type: Boolean, default: false },
   deletedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }
 }, { timestamps: true });
+
+goldSaudaCrosscutSchema.plugin(tenantPlugin);
 
 module.exports = mongoose.model('GoldSaudaCrosscut', goldSaudaCrosscutSchema);

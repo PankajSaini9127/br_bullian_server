@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const puggaSchema = new mongoose.Schema({
   paggaNo: {
@@ -71,6 +72,7 @@ const puggaSchema = new mongoose.Schema({
   timestamps: true
 });
 
+puggaSchema.plugin(tenantPlugin);
 puggaSchema.index({ invoiceId: 1, isDeleted: 1 });
 puggaSchema.index({ isDeleted: 1, isSold: 1, isReturned: 1 });
 puggaSchema.index({ paggaNo: 1 });

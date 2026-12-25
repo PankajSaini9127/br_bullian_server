@@ -1,9 +1,9 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const goldSaudaSchema = new mongoose.Schema({
   saudaNo: {
     type: String,
-    unique: true,
     trim: true,
     required: true
   },
@@ -98,6 +98,8 @@ const goldSaudaSchema = new mongoose.Schema({
   timestamps: true
 });
 
+goldSaudaSchema.plugin(tenantPlugin);
+goldSaudaSchema.index({ companyId: 1, saudaNo: 1 }, { unique: true, sparse: true });
 goldSaudaSchema.index({ partyId: 1, isDeleted: 1, saudaDate: -1 });
 goldSaudaSchema.index({ isDeleted: 1, saudaType: 1, status: 1 });
 

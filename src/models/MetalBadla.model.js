@@ -1,9 +1,9 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const metalBadlaSchema = new mongoose.Schema({
   badlaNo: {
     type: String,
-    unique: true,
     trim: true
   },
   partyId: {
@@ -100,6 +100,8 @@ const metalBadlaSchema = new mongoose.Schema({
   timestamps: true
 });
 
+metalBadlaSchema.plugin(tenantPlugin);
+metalBadlaSchema.index({ companyId: 1, badlaNo: 1 }, { unique: true, sparse: true });
 metalBadlaSchema.index({ isDeleted: 1, date: 1 });
 metalBadlaSchema.index({ partyId: 1, isDeleted: 1 });
 

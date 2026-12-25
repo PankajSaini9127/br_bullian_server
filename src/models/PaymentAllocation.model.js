@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const paymentAllocationSchema = new mongoose.Schema({
   paymentId: {
@@ -47,6 +48,7 @@ const paymentAllocationSchema = new mongoose.Schema({
   timestamps: true
 });
 
+paymentAllocationSchema.plugin(tenantPlugin);
 paymentAllocationSchema.index({ paymentId: 1, isDeleted: 1 });
 paymentAllocationSchema.index({ invoiceId: 1, invoiceType: 1, isDeleted: 1 });
 

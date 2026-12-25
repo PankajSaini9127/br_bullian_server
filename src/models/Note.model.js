@@ -1,9 +1,9 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const noteSchema = new mongoose.Schema({
   noteNo: {
     type: String,
-    unique: true,
     trim: true
   },
   noteType: {
@@ -85,5 +85,8 @@ const noteSchema = new mongoose.Schema({
 }, {
   timestamps: true
 });
+
+noteSchema.plugin(tenantPlugin);
+noteSchema.index({ companyId: 1, noteNo: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('Note', noteSchema);

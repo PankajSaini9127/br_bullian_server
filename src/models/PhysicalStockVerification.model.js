@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const physicalStockVerificationSchema = new mongoose.Schema({
   date: {
@@ -24,6 +25,20 @@ const physicalStockVerificationSchema = new mongoose.Schema({
   bank9999: {
     systemWeight: { type: Number, default: 0 },
     systemPcs: { type: Number, default: 0 },
+    systemBuy: { type: Number, default: 0 },
+    systemSell: { type: Number, default: 0 },
+    physicalWeight: { type: Number, default: 0 },
+    remark: { type: String, default: '' }
+  },
+  goldFine: {
+    systemWeight: { type: Number, default: 0 },
+    systemBuy: { type: Number, default: 0 },
+    systemSell: { type: Number, default: 0 },
+    physicalWeight: { type: Number, default: 0 },
+    remark: { type: String, default: '' }
+  },
+  goldKacha: {
+    systemWeight: { type: Number, default: 0 },
     systemBuy: { type: Number, default: 0 },
     systemSell: { type: Number, default: 0 },
     physicalWeight: { type: Number, default: 0 },
@@ -68,6 +83,7 @@ const physicalStockVerificationSchema = new mongoose.Schema({
   timestamps: true
 });
 
+physicalStockVerificationSchema.plugin(tenantPlugin);
 physicalStockVerificationSchema.index({ isDeleted: 1, date: -1 });
 
 module.exports = mongoose.model('PhysicalStockVerification', physicalStockVerificationSchema);

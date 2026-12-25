@@ -28,6 +28,12 @@ const userSchema = new mongoose.Schema({
     enum: ['super_admin','admin', 'manager', 'user'],
     default: 'user'
   },
+  companyId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Company',
+    default: null,
+    index: true
+  },
   permissions: [{
     type: String
   }],

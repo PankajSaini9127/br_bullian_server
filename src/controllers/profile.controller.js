@@ -1,4 +1,5 @@
 const User = require('../models/User.model');
+const Company = require('../models/Company.model');
 const CompanyProfile = require('../models/CompanyProfile.model');
 
 const getProfile = async (req, res) => {
@@ -11,7 +12,7 @@ const getProfile = async (req, res) => {
       });
     }
 
-    const companyProfile = await CompanyProfile.findOne({ userId: req.user._id, isDeleted: false });
+    const companyProfile = await CompanyProfile.findOne({ isDeleted: false });
 
     res.status(200).json({
       success: true,
@@ -56,17 +57,18 @@ const updateProfile = async (req, res) => {
     if (openingFine9999 !== undefined) companyUpdateData.openingFine9999 = openingFine9999;
     if (openingFine9999Date !== undefined) companyUpdateData.openingFine9999Date = openingFine9999Date;
 
-    let companyProfile = await CompanyProfile.findOne({ userId: req.user._id, isDeleted: false });
+    let companyProfile = await CompanyProfile.findOne({ isDeleted: false });
 
     if (companyProfile) {
       companyProfile = await CompanyProfile.findOneAndUpdate(
-        { userId: req.user._id, isDeleted: false },
+        { _id: companyProfile._id },
         companyUpdateData,
         { new: true, runValidators: true }
       );
     } else {
       companyProfile = await CompanyProfile.create({
         userId: req.user._id,
+        companyId: req.companyId,
         companyName: companyName || '',
         openingBalance: openingBalance || 0,
         openingBalanceDate: openingBalanceDate || null,
@@ -76,6 +78,18 @@ const updateProfile = async (req, res) => {
         openingFine9999Date: openingFine9999Date || null,
         createdBy: req.user._id
       });
+    }
+
+    if (req.companyId) {
+      const companySync = { updatedBy: req.user._id };
+      if (companyName) companySync.companyName = companyName;
+      if (openingBalance !== undefined) companySync.openingBalance = openingBalance;
+      if (openingBalanceDate !== undefined) companySync.openingBalanceDate = openingBalanceDate;
+      if (openingFine !== undefined) companySync.openingFine = openingFine;
+      if (openingFineDate !== undefined) companySync.openingFineDate = openingFineDate;
+      if (openingFine9999 !== undefined) companySync.openingFine9999 = openingFine9999;
+      if (openingFine9999Date !== undefined) companySync.openingFine9999Date = openingFine9999Date;
+      await Company.findByIdAndUpdate(req.companyId, companySync);
     }
 
     res.status(200).json({

@@ -1,4 +1,5 @@
 const User = require('../models/User.model');
+const Company = require('../models/Company.model');
 const { generateToken } = require('../config/jwt.config');
 
 const register = async (req, res) => {
@@ -65,7 +66,7 @@ const login = async (req, res) => {
         { username: { $regex: `^${escaped}$`, $options: 'i' } },
         { email: identifier.toLowerCase() }
       ]
-    });
+    }).populate('companyId', 'companyName email phone address gstNumber isActive isDeleted');
 
     if (!user) {
       return res.status(401).json({ 
@@ -81,6 +82,23 @@ const login = async (req, res) => {
       });
     }
 
+    // Auto-attach default company for legacy users missing companyId
+    if (!user.companyId) {
+      const defaultCompany = await Company.findOne({ isDeleted: false, isActive: true }).sort({ createdAt: 1 });
+      if (defaultCompany) {
+        user.companyId = defaultCompany._id;
+        await user.save();
+        await user.populate('companyId', 'companyName email phone address gstNumber isActive isDeleted');
+      }
+    }
+
+    if (user.role !== 'super_admin' && user.companyId && (user.companyId.isDeleted || user.companyId.isActive === false)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Your company account is deactivated. Please contact Super Admin.'
+      });
+    }
+
     const isPasswordValid = await user.comparePassword(password);
     if (!isPasswordValid) {
       return res.status(401).json({ 
@@ -89,13 +107,21 @@ const login = async (req, res) => {
       });
     }
 
-    const token = generateToken({ userId: user._id, role: user.role });
+    const companyObj = user.companyId && typeof user.companyId === 'object' ? user.companyId : null;
+    const companyId = companyObj?._id || user.companyId || null;
+
+    const token = generateToken({ userId: user._id, role: user.role, companyId });
+
+    const userJson = user.toJSON();
+    userJson.companyId = companyId;
+    userJson.companyName = companyObj?.companyName || '';
+    userJson.company = companyObj || null;
 
     res.status(200).json({
       success: true,
       message: 'Login successful',
       data: {
-        user,
+        user: userJson,
         token
       }
     });
@@ -112,10 +138,16 @@ const login = async (req, res) => {
 
 const getProfile = async (req, res) => {
   try {
+    const companyObj = req.user.companyId && typeof req.user.companyId === 'object' ? req.user.companyId : null;
+    const userJson = req.user.toJSON ? req.user.toJSON() : { ...req.user };
+    userJson.companyId = companyObj?._id || req.companyId || null;
+    userJson.companyName = companyObj?.companyName || '';
+    userJson.company = companyObj || null;
+
     res.status(200).json({
       success: true,
       data: {
-        user: req.user
+        user: userJson
       }
     });
   } catch (error) {

@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const invoiceSaudaSchema = new mongoose.Schema({
   invoiceId: {
@@ -46,6 +47,7 @@ const invoiceSaudaSchema = new mongoose.Schema({
   timestamps: true
 });
 
+invoiceSaudaSchema.plugin(tenantPlugin);
 invoiceSaudaSchema.index({ invoiceId: 1, isDeleted: 1 });
 invoiceSaudaSchema.index({ saudaId: 1, isDeleted: 1 });
 

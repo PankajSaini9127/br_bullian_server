@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const goldInvoiceSaudaSchema = new mongoose.Schema({
   invoiceId: {
@@ -35,5 +36,7 @@ const goldInvoiceSaudaSchema = new mongoose.Schema({
 }, {
   timestamps: true
 });
+
+goldInvoiceSaudaSchema.plugin(tenantPlugin);
 
 module.exports = mongoose.model('GoldInvoiceSauda', goldInvoiceSaudaSchema);

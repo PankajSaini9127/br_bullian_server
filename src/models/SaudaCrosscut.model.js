@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const saudaCrosscutSchema = new mongoose.Schema({
   sourceSaudaId: {
@@ -75,5 +76,7 @@ const saudaCrosscutSchema = new mongoose.Schema({
 }, {
   timestamps: true
 });
+
+saudaCrosscutSchema.plugin(tenantPlugin);
 
 module.exports = mongoose.model('SaudaCrosscut', saudaCrosscutSchema);

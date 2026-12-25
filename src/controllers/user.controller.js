@@ -2,7 +2,8 @@ const User = require('../models/User.model');
 
 const getAllUsers = async (req, res) => {
   try {
-    const users = await User.find({}).select('-password');
+    const filter = req.user.role === 'super_admin' ? {} : { companyId: req.companyId };
+    const users = await User.find(filter).select('-password');
     res.status(200).json({
       success: true,
       data: { users }
@@ -18,7 +19,10 @@ const getAllUsers = async (req, res) => {
 
 const getUserById = async (req, res) => {
   try {
-    const user = await User.findById(req.params.id).select('-password');
+    const filter = req.user.role === 'super_admin'
+      ? { _id: req.params.id }
+      : { _id: req.params.id, companyId: req.companyId };
+    const user = await User.findOne(filter).select('-password');
     if (!user) {
       return res.status(404).json({ 
         success: false, 
@@ -41,8 +45,11 @@ const getUserById = async (req, res) => {
 const updateUserRole = async (req, res) => {
   try {
     const { role, permissions } = req.body;
-    const user = await User.findByIdAndUpdate(
-      req.params.id,
+    const filter = req.user.role === 'super_admin'
+      ? { _id: req.params.id }
+      : { _id: req.params.id, companyId: req.companyId };
+    const user = await User.findOneAndUpdate(
+      filter,
       { role, permissions },
       { new: true, runValidators: true }
     ).select('-password');
@@ -70,7 +77,10 @@ const updateUserRole = async (req, res) => {
 
 const deleteUser = async (req, res) => {
   try {
-    const user = await User.findByIdAndDelete(req.params.id);
+    const filter = req.user.role === 'super_admin'
+      ? { _id: req.params.id }
+      : { _id: req.params.id, companyId: req.companyId };
+    const user = await User.findOneAndDelete(filter);
     if (!user) {
       return res.status(404).json({ 
         success: false, 

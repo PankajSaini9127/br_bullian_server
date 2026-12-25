@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const partySchema = new mongoose.Schema({
   partyName: {
@@ -69,6 +70,7 @@ const partySchema = new mongoose.Schema({
   timestamps: true
 });
 
+partySchema.plugin(tenantPlugin);
 partySchema.index({ isDeleted: 1, partyName: 1 });
 partySchema.index({ isDeleted: 1, createdAt: -1 });
 

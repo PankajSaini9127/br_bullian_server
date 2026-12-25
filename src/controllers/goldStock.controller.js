@@ -1,6 +1,18 @@
 const GoldInvoice = require('../models/GoldInvoice.model');
 const GoldPalta = require('../models/GoldPalta.model');
+const PhysicalStockVerification = require('../models/PhysicalStockVerification.model');
 const { roundTo2Decimals } = require('../utils/goldGenerators');
+
+const isAfterVerification = (txDate, txCreatedAt, verification) => {
+  if (!verification) return true;
+  const tDate = new Date(txDate).setHours(0, 0, 0, 0);
+  const vDate = new Date(verification.date).setHours(0, 0, 0, 0);
+  if (tDate > vDate) return true;
+  if (tDate === vDate) {
+    return new Date(txCreatedAt) > new Date(verification.createdAt);
+  }
+  return false;
+};
 
 const getGoldStockSummary = async (req, res) => {
   try {
@@ -16,10 +28,45 @@ const getGoldStockSummary = async (req, res) => {
       paltaFilter.date = { $gte: new Date(startDate), $lte: end };
     }
 
-    const [invoices, paltas] = await Promise.all([
+    // Use latest physical verification that includes gold stock as opening anchor when no explicit date range is requested
+    const latestGoldVerification = !(startDate && endDate)
+      ? await PhysicalStockVerification.findOne({
+          isDeleted: false,
+          $or: [
+            { 'goldFine.physicalWeight': { $exists: true } },
+            { 'goldKacha.physicalWeight': { $exists: true } }
+          ]
+        })
+          .sort({ date: -1, createdAt: -1 })
+          .lean()
+      : null;
+
+    const openingFineStock =
+      latestGoldVerification?.goldFine?.physicalWeight !== undefined &&
+      latestGoldVerification?.goldFine?.physicalWeight !== null
+        ? Number(latestGoldVerification.goldFine.physicalWeight) || 0
+        : 0;
+    const openingKachaGrossStock =
+      latestGoldVerification?.goldKacha?.physicalWeight !== undefined &&
+      latestGoldVerification?.goldKacha?.physicalWeight !== null
+        ? Number(latestGoldVerification.goldKacha.physicalWeight) || 0
+        : 0;
+
+    const [rawInvoices, rawPaltas] = await Promise.all([
       GoldInvoice.find(invoiceFilter).populate('partyId', 'partyName').lean(),
       GoldPalta.find(paltaFilter).populate('partyId', 'partyName').lean()
     ]);
+
+    const invoices = latestGoldVerification
+      ? rawInvoices.filter((inv) =>
+          isAfterVerification(inv.invoiceDate, inv.createdAt, latestGoldVerification)
+        )
+      : rawInvoices;
+    const paltas = latestGoldVerification
+      ? rawPaltas.filter((p) =>
+          isAfterVerification(p.date, p.createdAt, latestGoldVerification)
+        )
+      : rawPaltas;
 
     // 1. Fine Gold Stock Calculation
     let finePurchaseWeight = 0;
@@ -224,21 +271,24 @@ const getGoldStockSummary = async (req, res) => {
       return cA - cB;
     });
 
-    // Current Stock Balances
-    const currentFineStock = roundTo2Decimals(finePurchaseWeight + paltaReceivedFine - fineSalesWeight);
-    const currentKachaGrossStock = roundTo2Decimals(kachaPurchaseGross - paltaSentKachaGross - kachaSalesGross);
-    const currentKachaFineStock = roundTo2Decimals(kachaPurchaseFine - kachaSalesFine);
+    // Current Stock Balances (anchored to latest verified physical gold stock if available)
+    const currentFineStock = roundTo2Decimals(openingFineStock + finePurchaseWeight + paltaReceivedFine - fineSalesWeight);
+    const currentKachaGrossStock = roundTo2Decimals(openingKachaGrossStock + kachaPurchaseGross - paltaSentKachaGross - kachaSalesGross);
+    const currentKachaFineStock = roundTo2Decimals(openingKachaGrossStock + kachaPurchaseFine - kachaSalesFine);
 
     res.status(200).json({
       success: true,
       data: {
+        lastVerifiedDate: latestGoldVerification?.date || null,
         fineStock: {
+          openingStock: roundTo2Decimals(openingFineStock),
           purchases: roundTo2Decimals(finePurchaseWeight),
           paltaReturns: roundTo2Decimals(paltaReceivedFine),
           sales: roundTo2Decimals(fineSalesWeight),
           currentStock: currentFineStock
         },
         kachaStock: {
+          openingGrossStock: roundTo2Decimals(openingKachaGrossStock),
           purchasesGross: roundTo2Decimals(kachaPurchaseGross),
           purchasesFine: roundTo2Decimals(kachaPurchaseFine),
           sentToPaltaGross: roundTo2Decimals(paltaSentKachaGross),

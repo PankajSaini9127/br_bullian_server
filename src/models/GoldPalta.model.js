@@ -1,9 +1,9 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const goldPaltaSchema = new mongoose.Schema({
   paltaNo: {
     type: String,
-    unique: true,
     trim: true,
     required: true
   },
@@ -140,5 +140,8 @@ const goldPaltaSchema = new mongoose.Schema({
 }, {
   timestamps: true
 });
+
+goldPaltaSchema.plugin(tenantPlugin);
+goldPaltaSchema.index({ companyId: 1, paltaNo: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('GoldPalta', goldPaltaSchema);

@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const kachaGoldItemSchema = new mongoose.Schema({
   serialNo: {
@@ -32,7 +33,6 @@ const kachaGoldItemSchema = new mongoose.Schema({
 const goldInvoiceSchema = new mongoose.Schema({
   invoiceNo: {
     type: String,
-    unique: true,
     trim: true,
     required: true
   },
@@ -135,6 +135,8 @@ const goldInvoiceSchema = new mongoose.Schema({
   timestamps: true
 });
 
+goldInvoiceSchema.plugin(tenantPlugin);
+goldInvoiceSchema.index({ companyId: 1, invoiceNo: 1 }, { unique: true, sparse: true });
 goldInvoiceSchema.index({ partyId: 1, isDeleted: 1, invoiceDate: -1 });
 goldInvoiceSchema.index({ isDeleted: 1, invoiceType: 1, invoiceDate: -1 });
 

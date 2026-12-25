@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const tenantPlugin = require('../utils/tenantPlugin');
 
 const companyProfileSchema = new mongoose.Schema({
   userId: {
@@ -62,6 +63,7 @@ const companyProfileSchema = new mongoose.Schema({
   timestamps: true
 });
 
+companyProfileSchema.plugin(tenantPlugin);
 companyProfileSchema.index({ userId: 1, isDeleted: 1 });
 
 module.exports = mongoose.model('CompanyProfile', companyProfileSchema);

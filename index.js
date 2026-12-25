@@ -25,6 +25,7 @@ const reportRoutes = require('./src/routes/report.routes');
 const whatsappRoutes = require('./src/routes/whatsapp.routes');
 const goldRoutes = require('./src/routes/gold.routes');
 const directInvoiceRoutes = require('./src/routes/directInvoice.routes');
+const companyRoutes = require('./src/routes/company.routes');
 
 const app = express();
 const PORT = process.env.PORT || 8081;
@@ -40,9 +41,12 @@ app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 
 const allowedOrigins = (process.env.CORS_ORIGINS || [
   'http://localhost:3000',
+  'http://127.0.0.1:3000',
   'http://localhost:3001',
   'http://localhost:3030',
   'http://127.0.0.1:3030',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
   'https://br-jew.netlify.app'
 ].join(',')).split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -50,7 +54,7 @@ app.use(cors({
   origin: allowedOrigins,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Company-Id']
 }));
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
@@ -86,6 +90,7 @@ if (isProduction) {
 
 // Routes
 app.use('/api/auth', authRoutes);
+app.use('/api/companies', companyRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/parties', partyRoutes);
 app.use('/api/invoices', invoiceRoutes);

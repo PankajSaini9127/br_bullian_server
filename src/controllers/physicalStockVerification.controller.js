@@ -1,9 +1,59 @@
 const PhysicalStockVerification = require('../models/PhysicalStockVerification.model');
 const PakkiSalePurchase = require('../models/PakkiSalePurchase.model');
+const GoldInvoice = require('../models/GoldInvoice.model');
+const GoldPalta = require('../models/GoldPalta.model');
+
+const calculateGoldSystemStock = async (verificationDate) => {
+  const endOfDate = new Date(verificationDate);
+  endOfDate.setHours(23, 59, 59, 999);
+
+  const [invoices, paltas] = await Promise.all([
+    GoldInvoice.find({ isDeleted: false, invoiceDate: { $lte: endOfDate } }).lean(),
+    GoldPalta.find({ isDeleted: false, date: { $lte: endOfDate } }).lean()
+  ]);
+
+  let fineBuy = 0;
+  let fineSell = 0;
+  let kachaBuyGross = 0;
+  let kachaSellGross = 0;
+
+  invoices.forEach((inv) => {
+    const isPur = inv.invoiceType === 'purchase';
+    const isRet = inv.isReturn === true;
+    const fWeight = Number(inv.fineWeight) || 0;
+    const kGross = Number((Number(inv.totalGrossWeight) || 0) - fWeight) || 0;
+
+    if (fWeight > 0) {
+      if (isPur) fineBuy += isRet ? -fWeight : fWeight;
+      else fineSell += isRet ? -fWeight : fWeight;
+    }
+    if (kGross > 0) {
+      if (isPur) kachaBuyGross += isRet ? -kGross : kGross;
+      else kachaSellGross += isRet ? -kGross : kGross;
+    }
+  });
+
+  paltas.forEach((p) => {
+    const sentGross = Number(p.grossWeight) || 0;
+    if (sentGross > 0) kachaSellGross += sentGross;
+
+    const retFine = Number(p.receivedFine) || 0;
+    if (retFine > 0 && p.status === 'completed') fineBuy += retFine;
+  });
+
+  return {
+    goldFineSystemBuy: Math.round(fineBuy * 100) / 100,
+    goldFineSystemSell: Math.round(fineSell * 100) / 100,
+    goldFineSystemWeight: Math.round((fineBuy - fineSell) * 100) / 100,
+    goldKachaSystemBuy: Math.round(kachaBuyGross * 100) / 100,
+    goldKachaSystemSell: Math.round(kachaSellGross * 100) / 100,
+    goldKachaSystemWeight: Math.round((kachaBuyGross - kachaSellGross) * 100) / 100
+  };
+};
 
 const createPhysicalStockVerification = async (req, res) => {
   try {
-    const { date, physicalFine999, physicalBalance, remark, chorsa999, bank9999, cash } = req.body;
+    const { date, physicalFine999, physicalBalance, remark, chorsa999, bank9999, goldFine, goldKacha, cash } = req.body;
 
     if (!date) {
       return res.status(400).json({
@@ -39,6 +89,12 @@ const createPhysicalStockVerification = async (req, res) => {
     const bankSystemWeight = (bankBuy[0]?.totalWeight || 0) - (bankSell[0]?.totalWeight || 0);
     const bankSystemPcs = (bankBuy[0]?.totalPcs || 0) - (bankSell[0]?.totalPcs || 0);
 
+    const needsGoldFallback =
+      goldFine?.systemWeight === undefined || goldKacha?.systemWeight === undefined;
+    const goldFallback = needsGoldFallback
+      ? await calculateGoldSystemStock(verificationDate)
+      : {};
+
     const record = await PhysicalStockVerification.create({
       date,
       physicalFine999: physicalFine999 || 0,
@@ -58,6 +114,20 @@ const createPhysicalStockVerification = async (req, res) => {
         systemSell: bank9999?.systemSell || 0,
         physicalWeight: bank9999?.physicalWeight || 0,
         remark: bank9999?.remark || ''
+      },
+      goldFine: {
+        systemWeight: goldFine?.systemWeight !== undefined ? goldFine.systemWeight : (goldFallback.goldFineSystemWeight || 0),
+        systemBuy: goldFine?.systemBuy !== undefined ? goldFine.systemBuy : (goldFallback.goldFineSystemBuy || 0),
+        systemSell: goldFine?.systemSell !== undefined ? goldFine.systemSell : (goldFallback.goldFineSystemSell || 0),
+        physicalWeight: goldFine?.physicalWeight || 0,
+        remark: goldFine?.remark || ''
+      },
+      goldKacha: {
+        systemWeight: goldKacha?.systemWeight !== undefined ? goldKacha.systemWeight : (goldFallback.goldKachaSystemWeight || 0),
+        systemBuy: goldKacha?.systemBuy !== undefined ? goldKacha.systemBuy : (goldFallback.goldKachaSystemBuy || 0),
+        systemSell: goldKacha?.systemSell !== undefined ? goldKacha.systemSell : (goldFallback.goldKachaSystemSell || 0),
+        physicalWeight: goldKacha?.physicalWeight || 0,
+        remark: goldKacha?.remark || ''
       },
       cash: {
         systemIn: cash?.systemIn || 0,
@@ -154,7 +224,7 @@ const getPhysicalStockVerificationById = async (req, res) => {
 
 const updatePhysicalStockVerification = async (req, res) => {
   try {
-    const { date, physicalFine999, physicalBalance, remark, chorsa999, bank9999, cash, isActive } = req.body;
+    const { date, physicalFine999, physicalBalance, remark, chorsa999, bank9999, goldFine, goldKacha, cash, isActive } = req.body;
 
     const verificationDate = new Date(date);
 
@@ -183,6 +253,12 @@ const updatePhysicalStockVerification = async (req, res) => {
     const bankSystemWeight = (bankBuy[0]?.totalWeight || 0) - (bankSell[0]?.totalWeight || 0);
     const bankSystemPcs = (bankBuy[0]?.totalPcs || 0) - (bankSell[0]?.totalPcs || 0);
 
+    const needsGoldFallback =
+      goldFine?.systemWeight === undefined || goldKacha?.systemWeight === undefined;
+    const goldFallback = needsGoldFallback
+      ? await calculateGoldSystemStock(verificationDate)
+      : {};
+
     const record = await PhysicalStockVerification.findByIdAndUpdate(
       req.params.id,
       {
@@ -204,6 +280,20 @@ const updatePhysicalStockVerification = async (req, res) => {
           systemSell: bank9999?.systemSell || 0,
           physicalWeight: bank9999?.physicalWeight || 0,
           remark: bank9999?.remark || ''
+        },
+        goldFine: {
+          systemWeight: goldFine?.systemWeight !== undefined ? goldFine.systemWeight : (goldFallback.goldFineSystemWeight || 0),
+          systemBuy: goldFine?.systemBuy !== undefined ? goldFine.systemBuy : (goldFallback.goldFineSystemBuy || 0),
+          systemSell: goldFine?.systemSell !== undefined ? goldFine.systemSell : (goldFallback.goldFineSystemSell || 0),
+          physicalWeight: goldFine?.physicalWeight || 0,
+          remark: goldFine?.remark || ''
+        },
+        goldKacha: {
+          systemWeight: goldKacha?.systemWeight !== undefined ? goldKacha.systemWeight : (goldFallback.goldKachaSystemWeight || 0),
+          systemBuy: goldKacha?.systemBuy !== undefined ? goldKacha.systemBuy : (goldFallback.goldKachaSystemBuy || 0),
+          systemSell: goldKacha?.systemSell !== undefined ? goldKacha.systemSell : (goldFallback.goldKachaSystemSell || 0),
+          physicalWeight: goldKacha?.physicalWeight || 0,
+          remark: goldKacha?.remark || ''
         },
         cash: {
           systemIn: cash?.systemIn || 0,
